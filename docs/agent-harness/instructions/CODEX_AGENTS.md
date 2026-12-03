@@ -16,13 +16,9 @@ Follow `~/src/docs/guides/ai-coder/AGENT_HARNESS_CONTRACT.md` and
    restore, and pass the fresh attachment/file/process check within 60 seconds.
    Pending manual tests or any HOLD block archiving. Direct UI/API archives
    bypass the guard; the automatic-cleanup toggle does not protect them.
-8. For judgment calls (design, story, taste, architecture, priority), follow
-   the communication standard's `Judgment Calls` section: lead with your pick,
-   give 2–4 numbered options with costs, ask one question, and argue
-   disagreements before acting.
-9. Decide mechanical and low-stakes calls yourself and state the choice in one
-   line; ask only for genuine judgment calls or approval-gated actions. Do not
-   end a turn with a question just to offer the next step.
+8. Resolve routine choices from the request, prior decisions and evidence. For player or editor behavior, exercise the real path, inspect the result and give your judgment. Carry the authorized work through a usable outcome. Ask only when a required approval, inaccessible input or consequential unresolved preference blocks progress. When blocked, state the decision and your recommendation.
+9. Rotate ongoing work into fresh visible chats at natural milestones while work remains. Coordinators transfer their own role too. Pass the goal, current owners, constraints, evidence and next executable action in one short handoff. Verify the successor acts on the matched source or checkpoint, then update the owner index. Retire the exact predecessor under the project's preservation rules. Keep one owner per action across rotations.
+   For editor feedback, coordination or acceptance tests, use the relevant checks in the Codex workflow checks section of `~/src/docs/guides/ai-coder/AGENT_HARNESS_CONTRACT.md`.
 10. When a design is rejected, capture the portable lesson in the canonical
     skill under `~/.agents/skills/` and store project-specific details in AFS
     notes (`note.create`).
