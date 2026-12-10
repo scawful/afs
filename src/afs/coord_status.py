@@ -66,11 +66,24 @@ def _open_tasks(context_path: Path, *, scope_id: str) -> dict[str, Any]:
     }
 
 
-def _work_claims(context_path: Path) -> dict[str, Any]:
-    from .work_claims import WorkClaimStore
+def _work_claims(context_path: Path, *, scope_id: str) -> dict[str, Any]:
+    from .agent_jobs import AgentJobQueue
+    from .tasks import TaskQueue
+    from .work_claims import WorkClaim, WorkClaimStore
+
+    def active(claim: WorkClaim) -> bool:
+        if claim.kind == "task":
+            task = TaskQueue(context_path, scope_id=scope_id).get(claim.work_id)
+            return bool(
+                task and task.status in {"claimed", "in_progress"} and task.assigned_to == claim.claimant
+            )
+        if scope_id != "common":
+            return False
+        job = AgentJobQueue(context_path).get(claim.work_id)
+        return bool(job and job.status == "running" and job.assigned_to == claim.claimant)
 
     try:
-        claimed = WorkClaimStore(context_path).list_claimed()
+        claimed = [claim for claim in WorkClaimStore(context_path).list_claimed() if active(claim)]
     except (OSError, ValueError, RuntimeError) as exc:
         return {"total": 0, "items": [], "error": str(exc)}
     items = [claim.to_dict() for claim in claimed[:12]]
@@ -147,26 +160,24 @@ def build_coord_status(
     if agent == "cli":
         agent = ""
 
-    work: dict[str, Any] = {}
-    for key, collect in (
-        ("agent_jobs", lambda: _open_agent_jobs(context_path)),
-        ("tasks", lambda: _open_tasks(context_path, scope_id=str(brief["scope_id"]))),
-        ("approvals", lambda: _pending_approvals(agent=agent)),
-        ("claims", lambda: _active_claims(context_path, agent=agent)),
-        ("work_claims", lambda: _work_claims(context_path)),
-    ):
+    scope_id = str(brief["scope_id"])
+    collectors = [
+        ("tasks", lambda: _open_tasks(context_path, scope_id=scope_id)),
+        ("work_claims", lambda: _work_claims(context_path, scope_id=scope_id)),
+    ]
+    if scope_id == "common":
+        collectors.extend([
+            ("agent_jobs", lambda: _open_agent_jobs(context_path)),
+            ("approvals", lambda: _pending_approvals(agent=agent)),
+            ("claims", lambda: _active_claims(context_path, agent=agent)),
+        ])
+    pending = dict(brief.get("pending") or {})
+    for key, collect in collectors:
         try:
-            work[key] = collect()
+            pending[key] = collect()
         except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             logger.warning("coord status: %s unavailable: %s", key, exc)
-            work[key] = {"total": 0, "items": [], "error": str(exc)}
-
-    pending = dict(brief.get("pending") or {})
-    pending["agent_jobs"] = work["agent_jobs"]
-    pending["tasks"] = work["tasks"]
-    pending["approvals"] = work["approvals"]
-    pending["claims"] = work["claims"]
-    pending["work_claims"] = work["work_claims"]
+            pending[key] = {"total": 0, "items": [], "error": str(exc)}
 
     from .swarm_profile import agreements_default_enabled, is_swarm_mode, read_swarm_session
 

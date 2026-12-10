@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ..response_schemas import SCHEMA_URI_PREFIX
@@ -14,7 +14,6 @@ from ..response_schemas import SCHEMA_URI_PREFIX
 logger = logging.getLogger(__name__)
 
 ToolHandler = Callable[[dict[str, Any], Any], dict[str, Any]]
-logger = logging.getLogger(__name__)
 ResourceHandler = Callable[..., dict[str, Any]]
 PromptHandler = Callable[..., list[dict[str, Any]]]
 
@@ -137,17 +136,37 @@ def _record_tool_call(
     result: dict[str, Any],
     elapsed_ms: int,
     manager: Any,
+    *,
+    core: bool,
 ) -> None:
     """Append an MCP tool-call history event; failures are logged, never raised."""
     try:
         from ..history import log_mcp_tool_call
 
+        context_root = manager.config.general.context_root
+        scope_metadata: dict[str, str] = {}
+        # The query handler returns its resolved, authorized identity even on
+        # bounded index errors. Extension results and unresolved calls are
+        # untrusted for scope attribution.
+        if core and name == "context.query":
+            scope_id = result.get("scope_id")
+            project_id = result.get("project_id")
+            context_path = result.get("context_path")
+            if scope_id == "common":
+                scope_metadata = {"scope_id": "common", "scope_attribution": "common"}
+            elif isinstance(project_id, str) and project_id and scope_id == f"project:{project_id}":
+                scope_metadata = {
+                    "scope_id": scope_id, "project_id": project_id, "scope_attribution": "registry",
+                }
+            if scope_metadata and isinstance(context_path, str):
+                context_root = Path(context_path)
         log_mcp_tool_call(
             name,
             arguments,
             result,
             duration_ms=elapsed_ms,
-            context_root=manager.config.general.context_root,
+            context_root=context_root,
+            scope_metadata=scope_metadata,
         )
     except Exception:  # noqa: BLE001 - history is telemetry; must not alter the tool result
         logger.debug("MCP tool-call history append failed for %s", name, exc_info=True)
@@ -227,16 +246,14 @@ class MCPToolRegistry:
         manager: Any,
     ) -> dict[str, Any]:
         from ..agent_scope import allowed_tools, assert_tool_allowed
+        from .catalog import is_listed_in_catalog
 
         tool = self.tools.get(name)
         if not tool:
             raise ValueError(f"Unknown tool: {name}")
         assert_tool_allowed(name)
-        catalog = os.environ.get("AFS_MCP_TOOL_CATALOG", "slim").strip().lower()
-        visible = (
-            tool.catalog == "slim"
-            or catalog in {"all", "full", "legacy"}
-            or allowed_tools() is not None
+        visible = allowed_tools() is not None or is_listed_in_catalog(
+            name, slim=tool.catalog == "slim"
         )
         if tool.source != "core" and not visible and not tool.allow_hidden_call:
             raise PermissionError(
@@ -253,7 +270,9 @@ class MCPToolRegistry:
             result = tool.handler(arguments, manager)
         except Exception as exc:  # noqa: BLE001 - arbitrary extension handler boundary
             elapsed_ms = int((time.monotonic() - start) * 1000)
-            _record_tool_call(name, arguments, {"error": str(exc)}, elapsed_ms, manager)
+            _record_tool_call(
+                name, arguments, {"error": str(exc)}, elapsed_ms, manager, core=tool.source == "core"
+            )
             raise
         elapsed_ms = int((time.monotonic() - start) * 1000)
 
@@ -261,7 +280,7 @@ class MCPToolRegistry:
         if tool.post_hook is not None:
             result = tool.post_hook(arguments, result, manager)
 
-        _record_tool_call(name, arguments, result, elapsed_ms, manager)
+        _record_tool_call(name, arguments, result, elapsed_ms, manager, core=tool.source == "core")
         return result
 
     def read_resource(self, uri: str, manager: Any) -> dict[str, Any]:

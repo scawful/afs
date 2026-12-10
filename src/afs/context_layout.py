@@ -1249,7 +1249,9 @@ def inventory_source_tree(
         if before.st_nlink > 1:
             raise ValueError(f"hard-linked files are not executable migration sources: {relative}")
 
-        flags = os.O_RDONLY
+        # Hash the on-disk bytes. The Windows CRT can translate CRLF and
+        # stop at Ctrl-Z unless this descriptor is opened in binary mode.
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         try:

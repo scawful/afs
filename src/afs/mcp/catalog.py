@@ -6,6 +6,11 @@ an explicit CHANGELOG note and an update to ``FROZEN_SLIM_MCP_TOOLS``.
 
 from __future__ import annotations
 
+import os
+
+MCP_TOOL_CATALOG_ENV = "AFS_MCP_TOOL_CATALOG"
+FULL_MCP_TOOL_CATALOG_VALUES = frozenset({"all", "full", "legacy"})
+
 # Context tools always listed even when catalog markers are missing on aliases.
 DEFAULT_MCP_TOOL_CATALOG = frozenset(
     {
@@ -37,6 +42,16 @@ FROZEN_SLIM_MCP_TOOLS = frozenset(
         "task.list",
     }
 )
+
+
+def is_listed_in_catalog(tool_name: str, *, slim: bool = False) -> bool:
+    """Use the same discovery rule for listing and calling extension tools."""
+    catalog = os.environ.get(MCP_TOOL_CATALOG_ENV, "slim").strip().lower()
+    if catalog in FULL_MCP_TOOL_CATALOG_VALUES:
+        return True
+    if catalog == "core":
+        return tool_name in DEFAULT_MCP_TOOL_CATALOG
+    return slim or tool_name in DEFAULT_MCP_TOOL_CATALOG
 
 FS_DEPRECATION_SUFFIX = (
     " Deprecated alias of the matching `context.*` tool; scheduled for removal in 0.3."

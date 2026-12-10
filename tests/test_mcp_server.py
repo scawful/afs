@@ -285,11 +285,19 @@ def test_tools_list_core_catalog(tmp_path: Path, monkeypatch) -> None:
     for key in ("AFS_ALLOWED_TOOLS", "AFS_TOOL_PROFILE", MCP_TOOL_NAME_STYLE_ENV):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv(MCP_TOOL_CATALOG_ENV, "core")
+    manager = _make_manager(tmp_path)
+    registry = build_mcp_registry(manager)
+    registry.add_tool(MCPToolDefinition(
+        name="example.hidden", description="An extension tool for slim discovery",
+        input_schema={}, handler=lambda *_: {}, source="example", catalog="slim",
+    ))
     response = _handle_request(
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, _make_manager(tmp_path)
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, manager, registry=registry
     )
     assert response is not None
     assert {tool["name"] for tool in response["result"]["tools"]} == DEFAULT_MCP_TOOL_CATALOG
+    with pytest.raises(PermissionError, match="hidden extension tool"):
+        registry.call("example.hidden", {}, manager)
 
 
 def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
@@ -1558,6 +1566,32 @@ def test_context_query_returns_hint_for_oversized_index(tmp_path: Path) -> None:
     assert structured["count"] == 0
     assert "oversized" in str(structured.get("error", "")).lower()
     assert structured.get("hint") == "afs doctor --fix"
+
+
+def test_repeated_query_failure_feeds_scope_local_reflection(tmp_path: Path, monkeypatch) -> None:
+    from afs.context_index import OversizedIndexError
+    from afs.insights import InsightStore, reflect_evidence
+
+    manager, context_root, alpha, beta, alpha_id, beta_id = _make_v2_manager(tmp_path)
+
+    def oversized(*args, **kwargs):
+        raise OversizedIndexError("fixture exceeds index size guard")
+
+    monkeypatch.setattr(ContextSQLiteIndex, "assert_queryable", oversized)
+    registry = build_mcp_registry(manager)
+    for project in (alpha, alpha, beta):
+        result = registry.call(
+            "context.query", {"context_path": str(context_root), "project_path": str(project)}, manager
+        )
+        assert result["error"] == "fixture exceeds index size guard"
+
+    alpha_store = InsightStore(context_root, scope_id=f"project:{alpha_id}", requester_path=alpha)
+    beta_store = InsightStore(context_root, scope_id=f"project:{beta_id}", requester_path=beta)
+    candidate = reflect_evidence(alpha_store.build_evidence_packet())
+    assert candidate is not None
+    assert "context.query" in candidate["title"]
+    assert "afs guide extensions" in candidate["next_step"]
+    assert reflect_evidence(beta_store.build_evidence_packet()) is None
 
 
 def test_v2_context_query_filters_scope_before_ranking(tmp_path: Path) -> None:

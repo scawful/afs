@@ -184,7 +184,8 @@ def build_session_brief(
                 ("handoffs", lambda: _pending_handoffs(manager, context_path, scope, agent)),
             ]
         )
-    collectors.append(("claims", lambda: _pending_claims(context_path, agent)))
+    if not scope.project_id:
+        collectors.append(("claims", lambda: _pending_claims(context_path, agent)))
     for key, collect in collectors:
         try:
             value = collect()
@@ -194,7 +195,7 @@ def build_session_brief(
             continue
         if key == "coordination":
             pending.update(value)
-        else:
+        elif key != "claims" or value["total"]:
             pending[key] = value
     profile = resolve_active_profile(manager.config)
     next_commands = [

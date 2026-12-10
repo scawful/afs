@@ -1166,9 +1166,10 @@ def log_mcp_tool_call(
     result: dict[str, Any] | None = None,
     duration_ms: int | None = None,
     context_root: Path | None = None,
+    scope_metadata: dict[str, str] | None = None,
 ) -> str | None:
     """Log an MCP tool call event without retaining request/response bodies."""
-    metadata: dict[str, Any] = {"tool_name": tool_name}
+    metadata: dict[str, Any] = {"tool_name": tool_name, **(scope_metadata or {})}
     if duration_ms is not None:
         metadata["duration_ms"] = duration_ms
     if arguments:

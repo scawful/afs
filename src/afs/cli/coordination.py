@@ -368,7 +368,7 @@ def coord_status_command(args: argparse.Namespace) -> int:
     status = build_coord_status(
         manager,
         context,
-        project_path=project,
+        project_path=None if args.common else project,
         agent_name=agent,
     )
     if args.json:
@@ -392,6 +392,7 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_context_args(status)
     status.add_argument("--agent", default="", help="Agent identity for inbox/handoff filtering.")
+    status.add_argument("--common", action="store_true", help="Show the shared coordination scope.")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=coord_status_command)
 

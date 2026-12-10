@@ -45,7 +45,15 @@ from .discovery import discover_contexts
 from .event_log import read_agent_events
 from .file_io import read_text_snapshot, write_text_checked
 from .manager import AFSManager
-from .mcp.catalog import DEFAULT_MCP_TOOL_CATALOG
+from .mcp.catalog import (
+    DEFAULT_MCP_TOOL_CATALOG as DEFAULT_MCP_TOOL_CATALOG,
+)
+from .mcp.catalog import (
+    MCP_TOOL_CATALOG_ENV as MCP_TOOL_CATALOG_ENV,
+)
+from .mcp.catalog import (
+    is_listed_in_catalog,
+)
 from .mcp.registry import (
     CORE_PROMPT_NAMES as _CORE_PROMPT_NAMES_NEW,
 )
@@ -136,9 +144,7 @@ _write_message = _write_message_fn
 _error_response = _error_response_fn
 _success_response = _success_response_fn
 
-MCP_TOOL_CATALOG_ENV = "AFS_MCP_TOOL_CATALOG"
 MCP_TOOL_NAME_STYLE_ENV = "AFS_MCP_TOOL_NAME_STYLE"
-FULL_MCP_TOOL_CATALOG_VALUES = frozenset({"all", "full", "legacy"})
 SAFE_MCP_TOOL_NAME_STYLE_VALUES = frozenset({"anthropic", "claude", "safe", "underscore"})
 MCP_TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MCP_TOOL_NAME_UNSAFE_CHARS = re.compile(r"[^a-zA-Z0-9_-]+")
@@ -4378,12 +4384,7 @@ def _should_list_tool(
     if allowed_tools() is not None:
         return True
 
-    catalog = os.environ.get(MCP_TOOL_CATALOG_ENV, "slim").strip().lower() or "slim"
-    if catalog in FULL_MCP_TOOL_CATALOG_VALUES:
-        return True
-    if catalog == "core":
-        return tool_name in DEFAULT_MCP_TOOL_CATALOG
-    return tool_name in DEFAULT_MCP_TOOL_CATALOG or tool_name in slim_names
+    return is_listed_in_catalog(tool_name, slim=tool_name in slim_names)
 
 
 def get_mcp_status(config_path: Path | None = None) -> dict[str, Any]:
