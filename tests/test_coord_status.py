@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from afs.cli import main
 from afs.coord_status import build_coord_status, render_coord_status
 from afs.manager import AFSManager
 from afs.mcp.catalog import FROZEN_SLIM_MCP_TOOLS
@@ -52,26 +50,3 @@ def test_build_coord_status_includes_open_tasks(tmp_path: Path) -> None:
     text = render_coord_status(status)
     assert "AFS coord:" in text
     assert "Tasks" in text or task.id in text
-
-
-def test_cli_coord_status_json(tmp_path: Path, capsys, monkeypatch) -> None:
-    manager, project_path, context_path = _manager(tmp_path)
-    TaskQueue(context_path).create("cli poll", created_by="tester")
-    monkeypatch.chdir(project_path)
-    code = main(
-        [
-            "coord",
-            "status",
-            "--path",
-            str(project_path),
-            "--context-root",
-            str(tmp_path / "context"),
-            "--agent",
-            "cursor",
-            "--json",
-        ]
-    )
-    assert code == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["pending"]["tasks"]["total"] >= 1
-    assert "guidance" in payload

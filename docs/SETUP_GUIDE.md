@@ -26,17 +26,34 @@ should live, whether shell helpers should be installed, and whether optional
 MCP, Antigravity, or optional Google Workspace public API helpers should be configured. It prints the plan before
 writing anything.
 
-For a noninteractive preview:
+From a workspace folder on Linux, macOS, or Windows:
 
-```bash
-afs setup --yes --dry-run --shell helpers --mcp none --google-workspace skip
+```sh
+afs setup --yes --json
+afs setup --yes --apply
 ```
 
-Apply the same default shape:
+The first command previews the plan. The second creates the project config and
+context, then verifies that a short bootstrap can read them. Pass
+`--workspace PATH` to set up a different folder. Add `--json` to an apply
+command for a receipt with the outcome and the failed step if one occurs.
+Shell helpers, integrations, and index rebuilds are opt-in.
 
-```bash
-afs setup --yes --apply --shell helpers --mcp none --google-workspace skip
+### Upgrade an installed workspace
+
+Update AFS using the same installation method you used before. For a wheel:
+
+```sh
+python -m pip install --upgrade path/to/afs.whl
+afs setup --upgrade --yes --apply
 ```
+
+Upgrade verification preserves the existing config and workspace.
+It checks short bootstrap and enabled extension manifests. Use `--config PATH`
+or `--config-scope user` for a custom or user config. Add `--rebuild-index`
+when you want to refresh search immediately. Restart running MCP clients to load
+the updated server. `scripts/afs-upgrade-agent-setup` also syncs native
+harness files from a source checkout when requested.
 
 ## Start a workspace for project or professional work
 

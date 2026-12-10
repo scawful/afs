@@ -8,4 +8,4 @@ python_paths = ["src"]
 cli_modules = ["afs_hello_extension.cli"]
 
 [manager]
-actions = ["afs hello-extension status"]
+actions = ["afs hello-extension"]

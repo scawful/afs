@@ -48,7 +48,7 @@ $afs = (Resolve-Path .\.venv\Scripts\afs.exe).Path
 & $afs --help
 ```
 
-In a workspace folder, run `& $afs context init --path .` and then
+In a workspace folder, run `& $afs setup --yes --apply` and then
 `& $afs guide work` or `& $afs session bootstrap --short --json`. For MCP,
 set the command to the full path to `afs.exe` and use the arguments
 `mcp` and `serve`. See the [setup guide](docs/SETUP_GUIDE.md) for the first

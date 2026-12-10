@@ -59,7 +59,8 @@ GUIDES: dict[str, GuideTopic] = {
         commands=[
             ("afs manager", "open the friendly Python GUI manager"),
             ("afs next --intent continue", "ask AFS for the next deterministic action"),
-            ("afs setup", "guided setup wizard"),
+            ("afs setup --yes --apply", "set up the workspace with portable defaults"),
+            ("afs setup --upgrade --yes --apply", "verify the workspace after updating AFS"),
             ("afs status", "show the active context, mounts, and index state"),
             ("afs guide context", "context root and mount workflow"),
             ("afs doctor", "diagnose common setup issues"),

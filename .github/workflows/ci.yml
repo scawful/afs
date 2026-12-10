@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [macos-latest, windows-latest]
 
     steps:
     - uses: actions/checkout@v7.0.0
@@ -146,38 +146,20 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
 
-    - name: Install test dependencies
-      run: |
-        python -m pip install --upgrade pip
-        python -m pip install -e ".[test]"
-
-    - name: Smoke test the installed CLI in PowerShell
+    - name: Build and install the AFS wheel
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
-        $env:AFS_CONFIG_HOME = Join-Path $env:RUNNER_TEMP 'afs config'
-        $env:AFS_CONTEXT_ROOT = Join-Path $env:RUNNER_TEMP 'afs context'
-        $workspace = Join-Path $env:RUNNER_TEMP 'afs workspace'
-        New-Item -ItemType Directory -Path $workspace | Out-Null
-        Set-Location $workspace
-        afs init --workspace-path . --context-root "$env:AFS_CONTEXT_ROOT"
-        afs context init --path .
-        afs session bootstrap --short --json
-        afs coord status --json
-        afs guide work
-        $task = afs tasks create "Check Windows follow-up" --due 2027-01-15 --json | ConvertFrom-Json
-        afs tasks claim $task.id --agent windows-ci
-        $due = afs tasks list --due-by 2027-01-15 --json | ConvertFrom-Json
-        if ($due.id -ne $task.id) { throw "New task is missing from the due list" }
-        afs tasks complete $task.id
+        python -m pip wheel --no-deps --wheel-dir wheelhouse .
+        $wheel = (Get-ChildItem wheelhouse -Filter 'afs-*.whl' | Select-Object -First 1).FullName
+        python -m pip install "$($wheel)[test]"
 
-    - name: Run Windows core path, coordination and migration gate tests
+    - name: Exercise installed setup, upgrade, and extensions
+      run: python scripts/check_installed_workflow.py
+
+    - name: Check Windows-specific filesystem behavior
       run: >-
         python -m pytest -q
         tests/test_path_safety.py
-        tests/test_claims.py
-        tests/test_work_claims.py
-        tests/test_coord_status.py
-        tests/test_swarm_profile.py
         tests/test_layout_migration.py::test_migration_fails_closed_without_private_destination_permissions
         tests/test_context_layout.py::test_explicit_mappings_are_sorted_hash_bound_and_strictly_loadable
         --tb=short
@@ -268,6 +250,7 @@ jobs:
         /tmp/afs-wheel-smoke/bin/pip install dist/*.whl
         /tmp/afs-wheel-smoke/bin/python -c "import afs; print(afs.__version__)"
         /tmp/afs-wheel-smoke/bin/afs --help >/tmp/afs-help.txt
+        /tmp/afs-wheel-smoke/bin/python scripts/check_installed_workflow.py
         smoke_dir="$(mktemp -d)"
         export AFS_WHEEL_SMOKE_DIR="$smoke_dir"
 

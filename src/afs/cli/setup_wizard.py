@@ -13,6 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from ..runtime_paths import default_config_root, default_context_root
+from ..toml_compat import tomllib
+
+
+def _display_command(command: list[str]) -> str:
+    if os.name == "nt":
+        return "& " + " ".join("'" + word.replace("'", "''") + "'" for word in command)
+    return shlex.join(command)
 
 
 @dataclass(frozen=True)
@@ -26,7 +33,7 @@ class SetupStep:
         return {
             "title": self.title,
             "command": list(self.command),
-            "shell": shlex.join(self.command),
+            "shell": _display_command(self.command),
             "note": self.note,
             "optional": self.optional,
         }
@@ -39,6 +46,7 @@ class SetupPlan:
     config_path: Path
     config_scope: str
     context_mode: str
+    upgrade: bool
     steps: list[SetupStep]
     next_commands: list[list[str]]
 
@@ -49,9 +57,10 @@ class SetupPlan:
             "config_path": str(self.config_path),
             "config_scope": self.config_scope,
             "context_mode": self.context_mode,
+            "upgrade": self.upgrade,
             "steps": [step.to_dict() for step in self.steps],
             "next_commands": [
-                {"command": list(command), "shell": shlex.join(command)}
+                {"command": list(command), "shell": _display_command(command)}
                 for command in self.next_commands
             ],
         }
@@ -65,9 +74,6 @@ def _afs_command() -> list[str]:
     env_cli = os.getenv("AFS_CLI", "").strip()
     if env_cli:
         return [env_cli]
-    repo_script = _repo_root() / "scripts" / "afs"
-    if repo_script.exists():
-        return [str(repo_script)]
     return [sys.executable, "-m", "afs"]
 
 
@@ -81,10 +87,6 @@ def _default_context_root(workspace: Path, mode: str) -> Path:
     if mode == "project":
         return workspace / ".context"
     return default_context_root()
-
-
-def _bool_choice(value: bool) -> str:
-    return "yes" if value else "no"
 
 
 def _ask_text(prompt: str, default: str) -> str:
@@ -122,7 +124,7 @@ def _interactive(args: argparse.Namespace) -> bool:
 
 
 def _collect_answers(args: argparse.Namespace) -> dict[str, Any]:
-    interactive = _interactive(args)
+    interactive = _interactive(args) and not args.upgrade
     workspace_default = str(Path(args.workspace or Path.cwd()).expanduser().resolve())
     workspace = (
         Path(
@@ -150,18 +152,9 @@ def _collect_answers(args: argparse.Namespace) -> dict[str, Any]:
             context_mode,
         )
 
-    context_default = str(_default_context_root(workspace, context_mode))
-    context_root = (
-        Path(
-            _ask_text("Context root", context_default)
-            if interactive and not args.context_root
-            else (args.context_root or context_default)
-        )
-        .expanduser()
-        .resolve()
-    )
-
-    config_default = str(_default_config_path(workspace, config_scope))
+    config_default = (
+        os.environ.get("AFS_CONFIG_PATH") if args.upgrade else None
+    ) or str(_default_config_path(workspace, config_scope))
     config_path = (
         Path(
             _ask_text("Config path", config_default)
@@ -171,8 +164,29 @@ def _collect_answers(args: argparse.Namespace) -> dict[str, Any]:
         .expanduser()
         .resolve()
     )
+    if not workspace.is_dir():
+        raise NotADirectoryError(f"workspace is not a directory: {workspace}")
 
-    link_default = bool(context_mode == "shared" and config_scope == "project")
+    existing_root = None
+    if config_path.is_file() and not args.force:
+        with config_path.open("rb") as stream:
+            existing_root = tomllib.load(stream).get("general", {}).get("context_root")
+    if args.upgrade and not config_path.is_file():
+        raise FileNotFoundError(f"existing AFS config required for upgrade: {config_path}")
+    context_default = str(existing_root or _default_context_root(workspace, context_mode))
+    selected_root = (
+        _ask_text("Context root", context_default)
+        if interactive and not args.context_root and existing_root is None
+        else args.context_root or context_default
+    )
+    context_root = Path(os.path.expandvars(selected_root)).expanduser().resolve()
+    if existing_root and Path(os.path.expandvars(existing_root)).expanduser().resolve() != context_root:
+        raise ValueError("existing config uses a different context root; use --force to replace it")
+    if args.upgrade and not context_root.is_dir():
+        raise FileNotFoundError(f"existing AFS context required for upgrade: {context_root}")
+
+    link_default = bool(os.name != "nt" and not args.upgrade and
+                        context_mode == "shared" and config_scope == "project")
     if args.link_context is not None:
         link_context = bool(args.link_context)
     elif interactive:
@@ -185,10 +199,10 @@ def _collect_answers(args: argparse.Namespace) -> dict[str, Any]:
         shell_mode = _ask_choice(
             "Install shell helpers",
             ["none", "helpers", "agent-hooks"],
-            "helpers",
+            "none",
         )
     elif shell_mode == "ask":
-        shell_mode = "helpers"
+        shell_mode = "none"
 
     mcp_mode = args.mcp
     if interactive and mcp_mode == "ask":
@@ -241,6 +255,8 @@ def build_setup_plan(
     gws_mode: str,
     worker: bool,
     force: bool = False,
+    upgrade: bool = False,
+    rebuild_index: bool = False,
     afs_command: list[str] | None = None,
 ) -> SetupPlan:
     afs = afs_command or _afs_command()
@@ -263,20 +279,26 @@ def build_setup_plan(
     if force:
         init_cmd.append("--force")
 
-    steps: list[SetupStep] = [
-        SetupStep(
-            "Write AFS config and ensure the context layout",
-            init_cmd,
-            note=(
-                "Existing config files are left unchanged unless --force is used; "
-                "an authorized v2 context is preserved without legacy directories."
-            ),
-        ),
-        SetupStep(
-            "Repair context metadata and rebuild the search index",
-            [*afs, "context", "repair", "--path", str(workspace), "--rebuild-index"],
-        ),
-    ]
+    context_args = ["--path", str(workspace), "--context-root", str(context_root),
+                    "--config", str(config_path)]
+    steps: list[SetupStep] = []
+    if not upgrade:
+        steps.extend([
+            SetupStep("Write AFS config", init_cmd),
+            SetupStep("Ensure workspace context", [*afs, "context", "ensure", *context_args]),
+        ])
+    steps.append(SetupStep(
+        "Verify the workspace bootstrap",
+        [*afs, "session", "bootstrap", *context_args, "--short"],
+    ))
+    if upgrade:
+        steps.append(SetupStep(
+            "Validate extension manifests", [*afs, "plugins", "--config", str(config_path), "--check"],
+        ))
+    if rebuild_index:
+        steps.append(SetupStep(
+            "Rebuild the workspace index", [*afs, "index", "rebuild", *context_args],
+        ))
 
     if shell_mode in {"helpers", "agent-hooks"}:
         shell_cmd = [
@@ -369,12 +391,8 @@ def build_setup_plan(
         )
 
     next_commands = [
-        [*afs, "next", "--intent", "setup", "--path", str(workspace)],
-        [*afs, "manager", "open", "--path", str(workspace)],
-        [*afs, "status", "--start-dir", str(workspace)],
-        [*afs, "guide", "context"],
-        [*afs, "query", "<text>", "--path", str(workspace)],
-        [*afs, "doctor"],
+        [*afs, "guide", "work"],
+        [*afs, "plugins", "--config", str(config_path), "--check"],
     ]
     return SetupPlan(
         workspace=workspace,
@@ -382,6 +400,7 @@ def build_setup_plan(
         config_path=config_path,
         config_scope=config_scope,
         context_mode=context_mode,
+        upgrade=upgrade,
         steps=steps,
         next_commands=next_commands,
     )
@@ -399,23 +418,31 @@ def _print_plan(plan: SetupPlan) -> None:
     for index, step in enumerate(plan.steps, start=1):
         marker = "optional" if step.optional else "write"
         print(f"{index}. {step.title} ({marker})")
-        print(f"   {shlex.join(step.command)}")
+        print(f"   {_display_command(step.command)}")
         if step.note:
             print(f"   note: {step.note}")
     print()
     print("After setup")
     for command in plan.next_commands:
-        print(f"  {shlex.join(command)}")
+        print(f"  {_display_command(command)}")
 
 
-def _run_step(step: SetupStep) -> int:
-    print(f"+ {shlex.join(step.command)}")
-    completed = subprocess.run(step.command, check=False)
-    return int(completed.returncode)
+def _run_step(step: SetupStep, *, workspace: Path, quiet: bool) -> subprocess.CompletedProcess[str]:
+    if not quiet:
+        print(f"+ {_display_command(step.command)}")
+    return subprocess.run(
+        step.command, cwd=workspace, check=False, capture_output=quiet, text=True, errors="replace"
+    )
 
 
 def setup_command(args: argparse.Namespace) -> int:
     answers = _collect_answers(args)
+    if args.upgrade and (args.force or answers["link_context"]):
+        raise ValueError("--upgrade preserves config and context links")
+    if os.name == "nt" and answers["shell_mode"] != "none":
+        raise ValueError("shell helpers require a POSIX shell; use --shell none in PowerShell")
+    if answers["worker"] and sys.platform != "darwin":
+        raise ValueError("the setup worker uses a macOS LaunchAgent")
     plan = build_setup_plan(
         workspace=answers["workspace"],
         context_root=answers["context_root"],
@@ -428,35 +455,46 @@ def setup_command(args: argparse.Namespace) -> int:
         gws_mode=answers["gws_mode"],
         worker=answers["worker"],
         force=bool(args.force),
+        upgrade=args.upgrade,
+        rebuild_index=args.rebuild_index,
     )
 
-    if args.json:
-        print(json.dumps(plan.to_dict(), indent=2))
-        return 0
-
-    _print_plan(plan)
-
+    if not args.json:
+        _print_plan(plan)
     apply = bool(args.apply and not args.dry_run)
     if not apply and not args.dry_run and _interactive(args):
         print()
         apply = _ask_bool("Apply these steps now", False)
 
     if not apply:
+        if args.json:
+            print(json.dumps(plan.to_dict(), indent=2))
+            return 0
         print()
         print("Dry run only. Re-run with --apply to execute the plan.")
         return 0
 
-    print()
-    print("Applying setup")
+    if not args.json:
+        print()
+        print("Applying setup")
     for step in plan.steps:
-        rc = _run_step(step)
-        if rc != 0:
-            print(f"step failed: {step.title}", file=sys.stderr)
-            return rc
+        result = _run_step(step, workspace=plan.workspace, quiet=args.json)
+        if result.returncode != 0:
+            if args.json:
+                print(json.dumps({
+                    **plan.to_dict(), "status": "failed", "failed_step": step.title,
+                    "error": (result.stderr or result.stdout or "")[-2000:].strip(),
+                }, indent=2))
+            else:
+                print(f"step failed: {step.title}", file=sys.stderr)
+            return result.returncode
+    if args.json:
+        print(json.dumps({**plan.to_dict(), "status": "completed"}, indent=2))
+        return 0
     print()
     print("Setup complete. Useful next commands:")
     for command in plan.next_commands:
-        print(f"  {shlex.join(command)}")
+        print(f"  {_display_command(command)}")
     return 0
 
 
@@ -508,6 +546,8 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     parser.set_defaults(worker=None)
     parser.add_argument("--apply", action="store_true", help="Execute the generated setup plan.")
+    parser.add_argument("--upgrade", action="store_true", help="Verify an existing workspace after updating AFS.")
+    parser.add_argument("--rebuild-index", action="store_true", help="Rebuild the workspace index during apply.")
     parser.add_argument(
         "--dry-run", action="store_true", help="Print the setup plan without executing it."
     )

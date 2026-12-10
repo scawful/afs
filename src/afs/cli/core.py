@@ -127,9 +127,9 @@ def init_command(args: argparse.Namespace) -> int:
     ensure_context_root(context_root)
 
     if args.link_context:
-        link_path = Path.cwd() / ".context"
+        link_path = (workspace_path or Path.cwd()).resolve() / ".context"
         if not link_path.exists():
-            link_path.symlink_to(context_root)
+            link_path.symlink_to(context_root, target_is_directory=True)
 
     if config_path:
         if config_path.exists() and not args.force:
@@ -161,6 +161,37 @@ def plugins_command(args: argparse.Namespace) -> int:
         resolve_plugins_config,
     )
 
+    if args.manifest:
+        from ..extensions import ExtensionManifestError, load_extension_manifest
+
+        manifest_path = Path(args.manifest).expanduser().resolve()
+        if manifest_path.is_dir():
+            manifest_path /= "extension.toml"
+        try:
+            manifest = load_extension_manifest(manifest_path)
+        except (ExtensionManifestError, OSError) as exc:
+            if args.json:
+                print(json.dumps({"manifest": str(manifest_path), "error": str(exc)}, indent=2))
+            else:
+                print(str(exc), file=sys.stderr)
+            return 1
+        payload = {
+            "name": manifest.name,
+            "manifest": str(manifest.manifest_path),
+            "api_version": manifest.api_version,
+            "cli_modules": manifest.cli_modules,
+            "mcp_modules": [module for module in (manifest.mcp_tools_module, manifest.mcp_server_module) if module],
+            "context_sources": [source["name"] for source in manifest.context_sources],
+            "warnings": manifest.warnings,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"{manifest.name}: valid extension API v{manifest.api_version} ({manifest.manifest_path})")
+            for warning in manifest.warnings:
+                print(f"warning: {warning}")
+        return 0
+
     config_path = Path(args.config) if args.config else None
     config = load_config_model(config_path=config_path, merge_user=True)
     plugins_config = resolve_plugins_config(config)
@@ -175,6 +206,9 @@ def plugins_command(args: argparse.Namespace) -> int:
     loaded = {}
     if args.load:
         loaded = load_plugins(plugin_names, plugins_config.plugin_dirs)
+    check_failed = args.check and bool(extension_report["errors"])
+    if args.check and args.load:
+        check_failed = check_failed or any(name not in loaded for name in plugin_names)
 
     if args.json:
         payload = {
@@ -195,6 +229,7 @@ def plugins_command(args: argparse.Namespace) -> int:
                 {
                     "name": entry["name"],
                     "manifest": entry["path"],
+                    "api_version": entry["api_version"],
                     "status": "ok" if entry["enabled"] else "discovered",
                     "warnings": entry["warnings"],
                 }
@@ -203,7 +238,7 @@ def plugins_command(args: argparse.Namespace) -> int:
             "extension_errors": extension_report["errors"],
         }
         print(json.dumps(payload, indent=2))
-        return 0
+        return int(check_failed)
 
     if args.details:
         plugin_dirs = (
@@ -240,8 +275,11 @@ def plugins_command(args: argparse.Namespace) -> int:
         for name, warnings in sorted(extension_warnings.items()):
             for warning in warnings:
                 print(f"extension {name}: warning: {warning}")
+    if args.details or args.check:
         for entry in extension_report["errors"]:
-            print(f"extension manifest error: {entry['error']}")
+            print(f"extension manifest error: {entry['error']}", file=sys.stderr)
+    if args.check and not check_failed:
+        print(f"Extension manifests checked: {len(extension_report['extensions'])}")
 
     if args.load:
         for name in plugin_names:
@@ -250,7 +288,7 @@ def plugins_command(args: argparse.Namespace) -> int:
     else:
         for name in plugin_names:
             print(name)
-    return 0
+    return int(check_failed)
 
 
 def services_list_command(args: argparse.Namespace) -> int:
@@ -2288,6 +2326,8 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     plugins_parser = subparsers.add_parser("plugins", help="List or load plugins.")
     plugins_parser.add_argument("--config", help="Config path for plugin discovery.")
     plugins_parser.add_argument("--load", action="store_true", help="Attempt to import plugins.")
+    plugins_parser.add_argument("--check", action="store_true", help="Fail on manifest discovery or validation errors.")
+    plugins_parser.add_argument("--manifest", help="Validate one extension.toml file or extension directory.")
     plugins_parser.add_argument(
         "--details", action="store_true", help="Show resolved plugin configuration."
     )

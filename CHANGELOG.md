@@ -6,6 +6,15 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
 
 ### Added
 
+- `afs setup --yes --apply` has portable defaults and supports a JSON apply
+  receipt. `afs setup --upgrade` verifies existing workspace state and
+  extension manifests after an install update. Index rebuilds are opt-in.
+- `afs plugins --manifest` validates a local extension before activation, and
+  `afs plugins --check` provides a failing exit status for configured errors.
+- Linux and Windows run the same installed-wheel workflow through workspace
+  setup, task coordination, extension CLI and source activation, upgrade
+  verification, and MCP queries.
+
 - Five-tool `core` MCP catalog and opt-in `work` tool profile. Task lists now
   page compact, scope-filtered summaries with owner and due-date filters.
   `afs tasks create`, `list --due-by`, and `complete` work without MCP.

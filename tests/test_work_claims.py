@@ -10,7 +10,6 @@ import pytest
 
 from afs.manager import AFSManager
 from afs.schema import AFSConfig, GeneralConfig
-from afs.tasks import TaskQueue
 from afs.work_claims import WorkClaimConflict, WorkClaimStore
 
 
@@ -81,43 +80,3 @@ def test_failed_retry_keeps_the_original_lease(tmp_path: Path) -> None:
         with store.claiming("cursor", "task", "existing"):
             raise ValueError("queue rejected")
     assert store.get("task", "existing") == original
-
-
-def test_tasks_claim_cli_uses_gate(tmp_path: Path, capsys) -> None:
-    from afs.cli import main
-
-    context_root = _context(tmp_path)
-    task = TaskQueue(context_root).create("gate me", created_by="tester")
-    project = tmp_path / "project"
-    code = main(
-        [
-            "tasks",
-            "claim",
-            task.id,
-            "--agent",
-            "cursor",
-            "--path",
-            str(project),
-            "--context-root",
-            str(context_root),
-            "--json",
-        ]
-    )
-    assert code == 0
-    out = capsys.readouterr().out
-    assert "work_claim" in out
-    code = main(
-        [
-            "tasks",
-            "claim",
-            task.id,
-            "--agent",
-            "codex",
-            "--path",
-            str(project),
-            "--context-root",
-            str(context_root),
-            "--json",
-        ]
-    )
-    assert code == 1

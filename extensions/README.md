@@ -22,7 +22,8 @@ checkout root, point AFS at the extension directory and opt in.
 ```bash
 export AFS_EXTENSION_DIRS="$PWD/extensions"
 export AFS_ENABLED_EXTENSIONS=example_work
-afs plugins --json
+afs plugins --manifest extensions/example_work --json
+afs plugins --check --json
 afs sources list --json
 afs sources status --path . --json
 ```
@@ -107,6 +108,13 @@ Catalog behavior is fail-closed:
   value rejects the affected manifest or MCP surface rather than exposing it.
 
 ## Validation
+
+Run `afs plugins --manifest <extension-directory> --json` to check a local
+manifest before enabling it. Run `afs plugins --check --json` once it is
+configured. The latter returns a nonzero exit status for validation errors and
+enabled names that cannot be found. To exercise the implementation, call the
+extension's CLI command, source preview, or MCP tool in a fresh AFS process.
+CLI modules declared via `cli_modules` expose `register_parsers(subparsers)`.
 
 Manifests are validated at load time. `api_version` is optional and defaults
 to `1` (the only supported version); declaring an unsupported version is a
