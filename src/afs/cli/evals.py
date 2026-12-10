@@ -153,13 +153,13 @@ def _group_cases_by_kind(
     *,
     requested_kind: str,
 ) -> dict[str, list[dict[str, Any]]]:
-    if requested_kind != "auto":
-        return {requested_kind: cases}
     grouped: dict[str, list[dict[str, Any]]] = {}
     for case in cases:
         raw_kind = str(case.get("kind") or case.get("suite_kind") or "").strip().lower()
         if not raw_kind:
-            if "scenario" in case:
+            if requested_kind != "auto":
+                raw_kind = requested_kind
+            elif "scenario" in case:
                 raw_kind = "safety"
             elif "events" in case or "trace_path" in case:
                 raw_kind = "trajectory"
@@ -169,6 +169,8 @@ def _group_cases_by_kind(
                 raw_kind = "retrieval"
         if raw_kind not in VALID_EVAL_KINDS:
             raise ValueError(f"Unsupported eval case kind: {raw_kind!r}")
+        if requested_kind != "auto" and raw_kind != requested_kind:
+            continue
         grouped.setdefault(raw_kind, []).append(case)
     return grouped
 
@@ -183,6 +185,9 @@ def eval_run_command(args: argparse.Namespace) -> int:
 
     requested_kind = str(getattr(args, "kind", "auto") or "auto").strip().lower()
     grouped = _group_cases_by_kind(cases, requested_kind=requested_kind)
+    if not grouped:
+        print(f"No {requested_kind} eval cases loaded from {suite_path}")
+        return 1
     modes = [m.strip() for m in str(getattr(args, "modes", "text,hybrid")).split(",") if m.strip()]
     top_k = int(getattr(args, "top_k", 5) or 5)
 
@@ -415,7 +420,7 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
         "--kind",
         choices=["auto", *VALID_EVAL_KINDS],
         default="auto",
-        help="Force suite kind instead of inferring per case.",
+        help="Select a kind from a mixed suite and use it for cases without an explicit kind.",
     )
     run_p.set_defaults(func=eval_run_command)
 

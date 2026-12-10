@@ -16,13 +16,15 @@ Follow the [shared transfer and usage rules](../../AGENT_HARNESS_CONTRACT.md#han
    - Repo task: use an existing `docs/`, `scratchpad/`, or handoff file pattern.
    - Chat-only request: return a concise copy-paste prompt.
 2. Capture only useful facts:
-   - goal and done criteria
+   - original goal, done criteria and the full unfinished responsibility
+   - accepted artifact/version, protected edits, rejected approaches and the user's exact consequential rulings
    - files changed or intentionally left alone
    - commands run and outcomes
-   - current blockers and exact next step
+   - current blockers, exact next step and what follows that milestone
+   - authorized model role and task scope; distinguish actual user restrictions from the sender's suggested plan
    - important paths, commit hashes, ports, device names, model IDs, socket paths
 3. Mark evidence as verified, inferred, or unverified.
-4. Avoid dumping chat history. Prefer concise routing and proof handles.
+4. Avoid dumping chat history. Prefer concise routing and proof handles. A coordinator transfers the ongoing role; a completed support check does not complete the parent goal. Check that the successor prompt neither drops responsibilities nor invents stop/approval gates.
 5. If the user asked for an AFS handoff, write the actual file before final response.
 
 ## Output Shape
@@ -31,3 +33,5 @@ Use the shared compact payload headings (`State`, `Action`, `Result`, `Blocker`,
 ## Guardrails
 - Do not update `memory` or `knowledge` mounts unless explicitly requested.
 - Do not invent completed verification.
+
+On an explicit stop-and-handoff request, preserve the exact current artifact and pending changes. Do not perform another design pass. A request to review archived work does not itself authorize waking owners; archive and activation are separate actions.

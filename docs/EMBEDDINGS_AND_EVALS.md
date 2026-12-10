@@ -42,10 +42,17 @@ afs search --semantic --rebuild --provider auto "prevent payload swap after appr
 # 3. Compare keyword vs hybrid retrieval + safety + trajectory gates on AFS
 afs eval run --suite configs/evals/afs_core_eval.jsonl --path . --modes text,hybrid --provider auto --rebuild
 
-# 4. Save an eval run and gate CI against regressions
+# 4. Oracle/swarm coordination trajectories (coord status, claims, slim MCP)
+afs eval run --suite configs/evals/oracle_swarm_coord.jsonl --path . --kind trajectory --json
+afs eval run --suite configs/evals/oracle_swarm_coord.jsonl --path . --modes text,hybrid --save --json
+
+# 5. Save an eval run and gate CI against regressions
 afs eval run --suite configs/evals/afs_core_eval.jsonl --path . --save --json
 afs eval compare <baseline_run_id> <candidate_run_id> --fail-on-regression
 ```
+
+Use underscore names such as `coord_status` and `claims_claim` for CLI
+events and canonical dotted names such as `messages.read` for MCP events.
 
 ## Agentic Evals Architecture (`src/afs/evals.py`)
 

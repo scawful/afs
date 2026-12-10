@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [macos-latest, windows-latest]
 
     steps:
     - uses: actions/checkout@v7.0.0
@@ -128,6 +128,41 @@ jobs:
         tests/test_model_prompts.py
         tests/test_optimization_decision.py
         tests/test_guardrails.py
+
+  windows-core:
+    name: Windows Core (${{ matrix.python-version }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12']
+
+    steps:
+    - uses: actions/checkout@v7.0.0
+
+    - name: Set up Python
+      uses: actions/setup-python@v6.3.0
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Build and install the AFS wheel
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        python -m pip wheel --no-deps --wheel-dir wheelhouse .
+        $wheel = (Get-ChildItem wheelhouse -Filter 'afs-*.whl' | Select-Object -First 1).FullName
+        python -m pip install "$($wheel)[test]"
+
+    - name: Exercise installed setup, upgrade, and extensions
+      run: python scripts/check_installed_workflow.py
+
+    - name: Check Windows-specific filesystem behavior
+      run: >-
+        python -m pytest -q
+        tests/test_path_safety.py
+        tests/test_layout_migration.py::test_migration_fails_closed_without_private_destination_permissions
+        tests/test_context_layout.py::test_explicit_mappings_are_sorted_hash_bound_and_strictly_loadable
+        --tb=short
 
   build-docs:
     name: Build Documentation
@@ -215,6 +250,7 @@ jobs:
         /tmp/afs-wheel-smoke/bin/pip install dist/*.whl
         /tmp/afs-wheel-smoke/bin/python -c "import afs; print(afs.__version__)"
         /tmp/afs-wheel-smoke/bin/afs --help >/tmp/afs-help.txt
+        /tmp/afs-wheel-smoke/bin/python scripts/check_installed_workflow.py
         smoke_dir="$(mktemp -d)"
         export AFS_WHEEL_SMOKE_DIR="$smoke_dir"
 

@@ -101,13 +101,15 @@ def test_migration_fails_closed_without_private_destination_permissions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = _source(tmp_path)
+    (source / "scratchpad" / "run.cmd").write_bytes(b"@echo off\r\nexit /b 0\r\n")
     destination = tmp_path / "destination"
     plan = build_migration_plan(source, destination)
-    monkeypatch.setattr(
-        migration,
-        "_supports_private_destination_permissions",
-        lambda: False,
-    )
+    if os.name != "nt":
+        monkeypatch.setattr(
+            migration,
+            "_supports_private_destination_permissions",
+            lambda: False,
+        )
 
     with pytest.raises(migration.MigrationPreflightError, match="private destination DACL"):
         migration.preflight_migration(plan)

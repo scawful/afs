@@ -19,6 +19,7 @@ from afs.context_layout import scaffold_v2
 from afs.extensions import load_extension_manifest
 from afs.history import append_history_event, log_event
 from afs.manager import AFSManager
+from afs.mcp.catalog import FROZEN_SLIM_MCP_TOOLS
 from afs.mcp.registry import MCPToolDefinition, MCPToolRegistry
 from afs.mcp_server import (
     DEFAULT_MCP_TOOL_CATALOG,
@@ -263,22 +264,6 @@ COMPATIBILITY_FILE_TOOL_ALIASES = {
     "fs.list",
 }
 
-# Oracle-hot coordination surface kept in the default slim catalog.
-SLIM_COORDINATION_TOOLS = {
-    "messages.send",
-    "messages.read",
-    "messages.ack",
-    "note.create",
-    "note.read",
-    "note.list",
-    "skill.match",
-    "skill.read",
-    "handoff.create",
-    "handoff.read",
-    "handoff.list",
-}
-
-
 def test_tools_list_defaults_to_slim_catalog(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AFS_ALLOWED_TOOLS", raising=False)
     monkeypatch.delenv("AFS_TOOL_PROFILE", raising=False)
@@ -289,11 +274,30 @@ def test_tools_list_defaults_to_slim_catalog(tmp_path: Path, monkeypatch) -> Non
     assert response is not None
     tools = response["result"]["tools"]
     names = {tool["name"] for tool in tools}
-    assert names == DEFAULT_MCP_TOOL_CATALOG | SLIM_COORDINATION_TOOLS
+    assert names == FROZEN_SLIM_MCP_TOOLS
     assert "context.repair" not in names
     assert "agent.spawn" not in names
     assert "context.search" not in names
     assert not COMPATIBILITY_FILE_TOOL_ALIASES.intersection(names)
+
+
+def test_tools_list_core_catalog(tmp_path: Path, monkeypatch) -> None:
+    for key in ("AFS_ALLOWED_TOOLS", "AFS_TOOL_PROFILE", MCP_TOOL_NAME_STYLE_ENV):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(MCP_TOOL_CATALOG_ENV, "core")
+    manager = _make_manager(tmp_path)
+    registry = build_mcp_registry(manager)
+    registry.add_tool(MCPToolDefinition(
+        name="example.hidden", description="An extension tool for slim discovery",
+        input_schema={}, handler=lambda *_: {}, source="example", catalog="slim",
+    ))
+    response = _handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, manager, registry=registry
+    )
+    assert response is not None
+    assert {tool["name"] for tool in response["result"]["tools"]} == DEFAULT_MCP_TOOL_CATALOG
+    with pytest.raises(PermissionError, match="hidden extension tool"):
+        registry.call("example.hidden", {}, manager)
 
 
 def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
@@ -333,6 +337,9 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
         "handoff_create",
         "handoff_read",
         "handoff_list",
+        "handoff_ack",
+        "approvals_list",
+        "task_list",
     }
     assert all(re.fullmatch(r"^[a-zA-Z0-9_-]{1,64}$", name) for name in names)
 
@@ -1429,6 +1436,7 @@ def test_context_query_tool_auto_indexes(tmp_path: Path) -> None:
                     "mount_types": ["scratchpad"],
                     "query": "Gemini-compatible",
                     "limit": 10,
+                    "auto_index": True,
                 },
             },
         },
@@ -1439,6 +1447,151 @@ def test_context_query_tool_auto_indexes(tmp_path: Path) -> None:
     assert structured["count"] >= 1
     assert any(entry["relative_path"] == "gemini_notes.md" for entry in structured["entries"])
     assert "index_rebuild" in structured
+
+
+def test_context_query_swarm_defaults_auto_index_off(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AFS_SWARM_PROFILE", "1")
+    manager = _make_manager(tmp_path)
+    context_root = manager.config.general.context_root
+    (context_root / "scratchpad" / "swarm.md").write_text("swarm marker", encoding="utf-8")
+
+    query_response = _handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "context.query",
+                "arguments": {
+                    "context_path": str(context_root),
+                    "mount_types": ["scratchpad"],
+                    "query": "swarm marker",
+                    "limit": 10,
+                },
+            },
+        },
+        manager,
+    )
+    assert query_response is not None
+    structured = query_response["result"]["structuredContent"]
+    assert structured["count"] == 0
+    assert "index_rebuild" not in structured
+
+
+def test_context_query_caps_combined_result_content(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    context_root = manager.config.general.context_root
+    for filename in ("one.md", "two.md"):
+        (context_root / "scratchpad" / filename).write_text("budget " * 100, encoding="utf-8")
+    payload = mcp_server_module._tool_context_query({
+        "context_path": str(context_root), "mount_types": ["scratchpad"],
+        "query": "budget", "auto_index": True, "include_content": True,
+        "content_budget_chars": 13,
+    }, manager)
+    assert payload["count"] == 2
+    assert payload["content_truncated"] is True
+    assert sum(
+        len(row.get("content") or "") + len(row.get("content_excerpt") or "")
+        for row in payload["entries"]
+    ) == 13
+
+
+def test_task_list_is_scoped_and_paged(tmp_path: Path) -> None:
+    manager, context_root, alpha, beta, _alpha_id, _beta_id = _make_v2_manager(tmp_path)
+    for project, title in ((alpha, "Alpha one"), (alpha, "Alpha two"), (beta, "Beta only")):
+        mcp_server_module._tool_task_create({
+            "context_path": str(context_root), "project_path": str(project),
+            "title": title, "due": "2027-01-15", "context": {"body": "large body"},
+        }, manager)
+    arguments = {
+        "context_path": str(context_root), "project_path": str(alpha),
+        "limit": 1, "due_by": "2027-01-15",
+    }
+    page = mcp_server_module._tool_task_list(arguments, manager)
+    assert page["total"] == 2
+    assert page["next_offset"] == 1
+    assert page["tasks"][0]["title"] == "Alpha one"
+    assert "context" not in page["tasks"][0]
+    second = mcp_server_module._tool_task_list({
+        **arguments, "offset": page["next_offset"], "include_context": True,
+    }, manager)
+    assert second["tasks"][0]["title"] == "Alpha two"
+    assert second["tasks"][0]["context"]["body"] == "large body"
+    assert second["next_offset"] is None
+
+
+def test_context_query_returns_hint_for_oversized_index(tmp_path: Path) -> None:
+    from afs.context_index import ContextSQLiteIndex
+    from afs.schema import ContextIndexConfig
+
+    context_root = tmp_path / "context"
+    context_root.mkdir()
+    (context_root / "scratchpad").mkdir()
+    (context_root / "scratchpad" / "note.md").write_text("token", encoding="utf-8")
+    manager = AFSManager(
+        config=AFSConfig(
+            general=GeneralConfig(context_root=context_root, mcp_allowed_roots=[tmp_path]),
+            context_index=ContextIndexConfig(max_db_bytes=50_000),
+        )
+    )
+    index = ContextSQLiteIndex(manager, context_root)
+    for number in range(200):
+        (context_root / "scratchpad" / f"n{number:03d}.md").write_text(
+            "x" * 500, encoding="utf-8"
+        )
+    index.rebuild(mount_types=[MountType.SCRATCHPAD])
+    for number in range(200):
+        (context_root / "scratchpad" / f"n{number:03d}.md").unlink()
+    index.rebuild(mount_types=[MountType.SCRATCHPAD])
+
+    query_response = _handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "context.query",
+                "arguments": {
+                    "context_path": str(context_root),
+                    "mount_types": ["scratchpad"],
+                    "query": "token",
+                    "limit": 10,
+                },
+            },
+        },
+        manager,
+    )
+    assert query_response is not None
+    structured = query_response["result"]["structuredContent"]
+    assert structured["count"] == 0
+    assert "oversized" in str(structured.get("error", "")).lower()
+    assert structured.get("hint") == "afs doctor --fix"
+
+
+def test_repeated_query_failure_feeds_scope_local_reflection(tmp_path: Path, monkeypatch) -> None:
+    from afs.context_index import OversizedIndexError
+    from afs.insights import InsightStore, reflect_evidence
+
+    manager, context_root, alpha, beta, alpha_id, beta_id = _make_v2_manager(tmp_path)
+
+    def oversized(*args, **kwargs):
+        raise OversizedIndexError("fixture exceeds index size guard")
+
+    monkeypatch.setattr(ContextSQLiteIndex, "assert_queryable", oversized)
+    registry = build_mcp_registry(manager)
+    for project in (alpha, alpha, beta):
+        result = registry.call(
+            "context.query", {"context_path": str(context_root), "project_path": str(project)}, manager
+        )
+        assert result["error"] == "fixture exceeds index size guard"
+
+    alpha_store = InsightStore(context_root, scope_id=f"project:{alpha_id}", requester_path=alpha)
+    beta_store = InsightStore(context_root, scope_id=f"project:{beta_id}", requester_path=beta)
+    candidate = reflect_evidence(alpha_store.build_evidence_packet())
+    assert candidate is not None
+    assert "context.query" in candidate["title"]
+    assert "afs guide extensions" in candidate["next_step"]
+    assert reflect_evidence(beta_store.build_evidence_packet()) is None
 
 
 def test_v2_context_query_filters_scope_before_ranking(tmp_path: Path) -> None:
@@ -1532,8 +1685,8 @@ def test_v2_context_query_auto_index_does_not_traverse_or_replace_beta(
     statements: list[str] = []
     original_open = ContextSQLiteIndex._open_connection
 
-    def traced_open(current: ContextSQLiteIndex):
-        connection = original_open(current)
+    def traced_open(current: ContextSQLiteIndex, *args, **kwargs):
+        connection = original_open(current, *args, **kwargs)
         connection.set_trace_callback(statements.append)
         return connection
 
@@ -1556,6 +1709,7 @@ def test_v2_context_query_auto_index_does_not_traverse_or_replace_beta(
             "mount_types": ["knowledge"],
             "query": "scoped-auto-index",
             "limit": 10,
+            "auto_index": True,
         },
     )
     payload = response["result"]["structuredContent"]
@@ -2280,6 +2434,7 @@ def test_context_query_tool_resolves_parent_context_from_nested_path(
                     "mount_types": ["scratchpad"],
                     "query": "route marker",
                     "limit": 10,
+                    "auto_index": True,
                 },
             },
         },
@@ -2541,6 +2696,7 @@ def test_context_query_indexes_symlink_mount_content(tmp_path: Path) -> None:
                     "mount_types": ["knowledge"],
                     "query": "mounted docs",
                     "limit": 10,
+                    "auto_index": True,
                 },
             },
         },

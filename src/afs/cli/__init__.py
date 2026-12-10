@@ -30,6 +30,7 @@ from . import (
     bundle,
     cache,
     calibration,
+    claims,
     claude,
     context,
     coordination,
@@ -122,8 +123,9 @@ def _register_cli_module(
         _purge_import_cache(module_name, roots)
         module = importlib.import_module(module_name)
     register = getattr(module, "register_parsers", None)
-    if callable(register):
-        register(subparsers)
+    if not callable(register):
+        raise ValueError(f"CLI extension {module_name!r} must define register_parsers")
+    register(subparsers)
 
 
 @contextmanager
@@ -238,6 +240,7 @@ def build_parser(argv: Iterable[str] | None = None) -> argparse.ArgumentParser:
     next_action.register_parsers(subparsers)
     friendly.register_parsers(subparsers)
     coordination.register_parsers(subparsers)
+    claims.register_parsers(subparsers)
 
     # Register scoped local research and human-reviewed insight lifecycles.
     insights.register_parsers(subparsers)
@@ -357,12 +360,18 @@ def build_parser(argv: Iterable[str] | None = None) -> argparse.ArgumentParser:
         )
     )
 
+    tokens = tuple(argv) if argv is not None else ()
+    if tokens and tokens[0] == "plugins" and (
+        "--check" in tokens or any(token == "--manifest" or token.startswith("--manifest=") for token in tokens)
+    ):
+        return parser
+
     # Allow plugins to extend the CLI surface. Plugin hooks and extension CLI
     # modules are isolated failure domains: a broken plugin cannot abort
     # extension registration or vice versa.
     config = None
     try:
-        config_path = _extract_config_argument(argv)
+        config_path = _extract_config_argument(tokens)
         config, _resolved_config_path = load_runtime_config_model(
             config_path=config_path,
             merge_user=True,

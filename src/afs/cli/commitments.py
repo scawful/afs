@@ -18,9 +18,16 @@ def _store(args: argparse.Namespace) -> CommitmentStore:
 
 
 def agreement_command(args: argparse.Namespace) -> int:
+    from ..swarm_profile import agreements_default_enabled
+
+    config = Path(args.config).expanduser().resolve() if args.config else None
+    manager = load_manager(config)
     store = _store(args)
     request = json.loads(Path(args.event_file).read_text(encoding="utf-8"))
     result = store.apply(request)
+    # Swarm profile: accepted agreements are the default write/read surface.
+    if agreements_default_enabled(config=manager.config):
+        result = {**result, "swarm_agreements_default": True}
     print(json.dumps(result, indent=2))
     return 0
 

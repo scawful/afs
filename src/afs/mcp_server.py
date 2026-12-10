@@ -21,6 +21,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
@@ -31,7 +32,11 @@ from .codebase_explorer import (
     render_codebase_summary,
 )
 from .config import load_config_model
-from .context_index import ContextSQLiteIndex
+from .context_index import (
+    ContextSQLiteIndex,
+    IndexQueryTimeoutError,
+    OversizedIndexError,
+)
 from .context_layout import LAYOUT_VERSION, detect_layout_version
 from .context_pack import build_context_pack, render_context_pack
 from .context_paths import load_context_metadata
@@ -40,7 +45,15 @@ from .discovery import discover_contexts
 from .event_log import read_agent_events
 from .file_io import read_text_snapshot, write_text_checked
 from .manager import AFSManager
-from .mcp.catalog import DEFAULT_MCP_TOOL_CATALOG
+from .mcp.catalog import (
+    DEFAULT_MCP_TOOL_CATALOG as DEFAULT_MCP_TOOL_CATALOG,
+)
+from .mcp.catalog import (
+    MCP_TOOL_CATALOG_ENV as MCP_TOOL_CATALOG_ENV,
+)
+from .mcp.catalog import (
+    is_listed_in_catalog,
+)
 from .mcp.registry import (
     CORE_PROMPT_NAMES as _CORE_PROMPT_NAMES_NEW,
 )
@@ -131,9 +144,7 @@ _write_message = _write_message_fn
 _error_response = _error_response_fn
 _success_response = _success_response_fn
 
-MCP_TOOL_CATALOG_ENV = "AFS_MCP_TOOL_CATALOG"
 MCP_TOOL_NAME_STYLE_ENV = "AFS_MCP_TOOL_NAME_STYLE"
-FULL_MCP_TOOL_CATALOG_VALUES = frozenset({"all", "full", "legacy"})
 SAFE_MCP_TOOL_NAME_STYLE_VALUES = frozenset({"anthropic", "claude", "safe", "underscore"})
 MCP_TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MCP_TOOL_NAME_UNSAFE_CHARS = re.compile(r"[^a-zA-Z0-9_-]+")
@@ -143,6 +154,24 @@ MAX_MCP_SKILL_DIAGNOSTICS = 20
 MAX_SKILL_DIAGNOSTIC_ERROR_CHARS = 512
 SKILL_MATCH_ARGUMENT_NAMES = frozenset({"prompt", "top_k", "include_bodies"})
 SKILL_READ_ARGUMENT_NAMES = frozenset({"name"})
+# Process-local index handles so MCP tools avoid re-running _initialize() per call.
+_INDEX_CACHE: dict[tuple[str, str], ContextSQLiteIndex] = {}
+_INDEX_CACHE_LIMIT = 8
+
+
+def _cached_context_index(manager: AFSManager, context_path: Path) -> ContextSQLiteIndex:
+    resolved = context_path.expanduser().resolve()
+    key = (str(id(manager)), str(resolved))
+    cached = _INDEX_CACHE.get(key)
+    if cached is not None and cached.db_path.exists():
+        return cached
+    index = ContextSQLiteIndex(manager, resolved)
+    if len(_INDEX_CACHE) >= _INDEX_CACHE_LIMIT:
+        _INDEX_CACHE.pop(next(iter(_INDEX_CACHE)))
+    _INDEX_CACHE[key] = index
+    return index
+
+
 INDEX_SYNC_WARNING = (
     "filesystem mutation succeeded, but the context index was not synchronized; "
     "run context.index.rebuild"
@@ -846,8 +875,13 @@ def _query_context_index(
 ) -> dict[str, Any]:
     settings = _context_index_settings(manager)
     limit_value = max(1, min(limit, 500))
-    effective_auto_index = settings.auto_index if auto_index is None else auto_index
-    effective_auto_refresh = settings.auto_refresh if auto_refresh is None else auto_refresh
+    from .swarm_profile import is_swarm_mode
+
+    swarm = is_swarm_mode(config=manager.config)
+    effective_auto_index = settings.auto_index and not swarm if auto_index is None else auto_index
+    effective_auto_refresh = (
+        settings.auto_refresh and not swarm if auto_refresh is None else auto_refresh
+    )
     effective_max_file_size_bytes = settings.max_file_size_bytes
     if isinstance(max_file_size_bytes, int) and max_file_size_bytes >= 1024:
         effective_max_file_size_bytes = max_file_size_bytes
@@ -855,7 +889,25 @@ def _query_context_index(
     if isinstance(max_content_chars, int) and max_content_chars >= 0:
         effective_max_content_chars = max_content_chars
 
-    index = ContextSQLiteIndex(manager, context_path)
+    index = _cached_context_index(manager, context_path)
+    try:
+        index.assert_queryable(max_db_bytes=settings.max_db_bytes)
+    except OversizedIndexError as exc:
+        return {
+            "context_path": str(context_path),
+            "db_path": str(index.db_path),
+            "query": query,
+            "relative_prefix": relative_prefix or "",
+            "mount_types": [mount.value for mount in (mount_types or list(MountType))],
+            "count": 0,
+            "limit": limit_value,
+            "entries": [],
+            "error": str(exc),
+            "hint": "afs doctor --fix",
+            "db_size_bytes": index.db_size_bytes(),
+            "max_db_bytes": settings.max_db_bytes,
+        }
+
     rebuild_summary: dict[str, Any] | None = None
     has_entries = (
         index.has_entries_scoped(scoped, mount_types=mount_types)
@@ -864,10 +916,10 @@ def _query_context_index(
     )
     should_auto_refresh = False
     rebuild_mounts = mount_types
-    if settings.enabled and effective_auto_index and not refresh:
+    if settings.enabled and not refresh:
         if not has_entries:
-            should_auto_refresh = True
-        elif effective_auto_refresh:
+            should_auto_refresh = effective_auto_index
+        elif effective_auto_refresh and (auto_index is not False or auto_refresh is True):
             # Rebuild only the drifted mounts; an empty list would select all.
             stale_mounts = (
                 index.stale_mounts_scoped(scoped, mount_types=mount_types)
@@ -897,13 +949,27 @@ def _query_context_index(
         rebuild_summary = summary.to_dict()
 
     query_limit = 500 if _sensitivity_export_rules(manager).enabled else limit_value
-    entries = index.query(
-        query=query,
-        mount_types=mount_types,
-        relative_prefix=relative_prefix,
-        limit=query_limit,
-        include_content=include_content,
-    )
+    try:
+        entries = index.query(
+            query=query,
+            mount_types=mount_types,
+            relative_prefix=relative_prefix,
+            limit=query_limit,
+            include_content=include_content,
+        )
+    except IndexQueryTimeoutError as exc:
+        return {
+            "context_path": str(context_path),
+            "db_path": str(index.db_path),
+            "query": query,
+            "relative_prefix": relative_prefix or "",
+            "mount_types": [mount.value for mount in (mount_types or list(MountType))],
+            "count": 0,
+            "limit": limit_value,
+            "entries": [],
+            "error": str(exc),
+            "hint": "afs doctor --fix",
+        }
     entries = [entry for entry in entries if not _entry_blocked_by_sensitivity(entry, manager)][
         :limit_value
     ]
@@ -1481,6 +1547,20 @@ def _tool_context_index_rebuild(arguments: dict[str, Any], manager: AFSManager) 
     return payload
 
 
+def _cap_query_content(payload: dict[str, Any], budget: int) -> dict[str, Any]:
+    remaining = budget
+    for entry in payload["entries"]:
+        for key in ("content", "content_excerpt"):
+            value = entry.get(key)
+            if isinstance(value, str):
+                entry[key] = value[:remaining]
+                remaining -= len(entry[key])
+                if len(entry[key]) != len(value):
+                    entry["content_truncated"] = True
+                    payload["content_truncated"] = True
+    return payload
+
+
 def _tool_context_query(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
     context_path, scoped = _resolve_mcp_scope(arguments, manager)
     mount_types = _parse_mount_types(arguments.get("mount_types"))
@@ -1510,6 +1590,7 @@ def _tool_context_query(arguments: dict[str, Any], manager: AFSManager) -> dict[
         auto_refresh = bool(auto_refresh)
     refresh = bool(arguments.get("refresh", False))
     limit = _coerce_int(arguments.get("limit"), default=25, minimum=1, maximum=500)
+    budget = _coerce_int(arguments.get("content_budget_chars"), default=12000, minimum=0, maximum=100000)
     common_arguments = {
         "context_path": context_path,
         "manager": manager,
@@ -1532,7 +1613,7 @@ def _tool_context_query(arguments: dict[str, Any], manager: AFSManager) -> dict[
         )
         payload["scope_id"] = "all-projects" if allow_all_projects else scoped.scope_id
         payload["project_id"] = scoped.project_id
-        return payload
+        return _cap_query_content(payload, budget)
 
     payloads = [
         _query_context_index(
@@ -1543,7 +1624,7 @@ def _tool_context_query(arguments: dict[str, Any], manager: AFSManager) -> dict[
         )
         for index, prefix in enumerate(_scoped_relative_prefixes(scoped, relative_prefix))
     ]
-    return _merge_scoped_query_payloads(payloads, scoped=scoped, limit=limit)
+    return _cap_query_content(_merge_scoped_query_payloads(payloads, scoped=scoped, limit=limit), budget)
 
 
 def _tool_context_search(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
@@ -1936,14 +2017,15 @@ def _tool_task_create(arguments: dict[str, Any], manager: AFSManager) -> dict[st
     title = arguments.get("title", "")
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title is required")
-    context_path = _resolve_context_path(arguments, manager)
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
     priority = _coerce_int(arguments.get("priority"), default=5, minimum=1, maximum=10)
-    queue = TaskQueue(context_path)
+    queue = TaskQueue(context_path, scope_id=scoped.scope_id)
     task = queue.create(
         title.strip(),
         created_by=str(arguments.get("created_by", "")).strip(),
         priority=priority,
         context=arguments.get("context") or {},
+        due=date.fromisoformat(arguments["due"]) if arguments.get("due") else None,
     )
     return task.to_dict()
 
@@ -1954,23 +2036,51 @@ def _tool_task_list(arguments: dict[str, Any], manager: AFSManager) -> dict[str,
     status = arguments.get("status")
     if isinstance(status, str):
         status = status.strip() or None
-    context_path = _resolve_context_path(arguments, manager)
-    queue = TaskQueue(context_path)
-    tasks = queue.list(status=status)
-    return {"tasks": [t.to_dict() for t in tasks]}
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    queue = TaskQueue(context_path, scope_id=scoped.scope_id)
+    tasks = queue.list(
+        status=status,
+        due_by=date.fromisoformat(arguments["due_by"]) if arguments.get("due_by") else None,
+        assigned_to=arguments.get("assigned_to"),
+    )
+    limit = _coerce_int(arguments.get("limit"), default=25, minimum=1, maximum=200)
+    offset = _coerce_int(arguments.get("offset"), default=0, minimum=0, maximum=len(tasks))
+    rows = []
+    for task in tasks[offset : offset + limit]:
+        if arguments.get("include_context") is True:
+            rows.append(task.to_dict())
+        else:
+            rows.append({
+                "id": task.id, "title": task.title[:240], "status": task.status,
+                "assigned_to": task.assigned_to, "priority": task.priority, "due": task.due,
+            })
+    next_offset = offset + len(rows)
+    return {
+        "tasks": rows, "total": len(tasks),
+        "next_offset": next_offset if next_offset < len(tasks) else None,
+    }
 
 
 def _tool_task_claim(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
     from .tasks import TaskQueue
+    from .work_claims import WorkClaimConflict, WorkClaimStore
 
     task_id = arguments.get("task_id", "")
     agent_name = arguments.get("agent_name", "")
     if not task_id or not agent_name:
         raise ValueError("task_id and agent_name are required")
-    context_path = _resolve_context_path(arguments, manager)
-    queue = TaskQueue(context_path)
-    task = queue.claim(str(task_id).strip(), str(agent_name).strip())
-    return task.to_dict()
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    tid = str(task_id).strip()
+    agent = str(agent_name).strip()
+    store = WorkClaimStore(context_path)
+    try:
+        with store.claiming(agent, "task", tid) as work_claim:
+            task = TaskQueue(context_path, scope_id=scoped.scope_id).claim(tid, agent)
+    except WorkClaimConflict as exc:
+        raise ValueError(str(exc)) from exc
+    payload = task.to_dict()
+    payload["work_claim"] = work_claim.to_dict()
+    return payload
 
 
 def _tool_task_complete(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
@@ -1980,8 +2090,8 @@ def _tool_task_complete(arguments: dict[str, Any], manager: AFSManager) -> dict[
     if not task_id:
         raise ValueError("task_id is required")
     result = arguments.get("result")
-    context_path = _resolve_context_path(arguments, manager)
-    queue = TaskQueue(context_path)
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    queue = TaskQueue(context_path, scope_id=scoped.scope_id)
     task = queue.complete(str(task_id).strip(), result=result)
     return task.to_dict()
 
@@ -2229,14 +2339,22 @@ def _tool_agent_job_promote(arguments: dict[str, Any], manager: AFSManager) -> d
 
 def _tool_agent_job_claim(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
     from .agent_jobs import AgentJobQueue
+    from .work_claims import WorkClaimConflict, WorkClaimStore
 
     job_id = str(arguments.get("job_id", "") or "").strip()
     agent_name = str(arguments.get("agent_name", "") or "").strip()
     if not job_id or not agent_name:
         raise ValueError("job_id and agent_name are required")
     context_path = _resolve_context_path(arguments, manager)
-    job = AgentJobQueue(context_path).claim(job_id, agent_name)
-    return job.to_dict()
+    store = WorkClaimStore(context_path)
+    try:
+        with store.claiming(agent_name, "agent_job", job_id) as work_claim:
+            job = AgentJobQueue(context_path).claim(job_id, agent_name)
+    except WorkClaimConflict as exc:
+        raise ValueError(str(exc)) from exc
+    payload = job.to_dict()
+    payload["work_claim"] = work_claim.to_dict()
+    return payload
 
 
 def _tool_agent_job_move(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
@@ -4266,10 +4384,7 @@ def _should_list_tool(
     if allowed_tools() is not None:
         return True
 
-    catalog = os.environ.get(MCP_TOOL_CATALOG_ENV, "slim").strip().lower() or "slim"
-    if catalog in FULL_MCP_TOOL_CATALOG_VALUES:
-        return True
-    return tool_name in DEFAULT_MCP_TOOL_CATALOG or tool_name in slim_names
+    return is_listed_in_catalog(tool_name, slim=tool_name in slim_names)
 
 
 def get_mcp_status(config_path: Path | None = None) -> dict[str, Any]:

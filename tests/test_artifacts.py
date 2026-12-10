@@ -88,6 +88,30 @@ def test_artifact_rejects_unsafe_metadata_and_paths(tmp_path: Path) -> None:
         )
 
 
+def test_iter_artifacts_can_scope_to_relative_dir(tmp_path: Path) -> None:
+    codec = MarkdownArtifactCodec(tmp_path / "artifacts")
+    first = codec.create(
+        kind="handoff",
+        title="Alpha",
+        body="alpha",
+        scope_id="common",
+        relative_dir="stream-a",
+        created_at="2026-07-17T00:00:00Z",
+    )
+    codec.create(
+        kind="handoff",
+        title="Beta",
+        body="beta",
+        scope_id="common",
+        relative_dir="stream-b",
+        created_at="2026-07-17T00:00:01Z",
+    )
+
+    scoped = list(codec.iter_artifacts(kind="handoff", relative_dir="stream-a"))
+    assert [artifact.path for artifact in scoped] == [first.path]
+    assert list(codec.iter_artifacts(kind="handoff", relative_dir="missing")) == []
+
+
 def test_artifact_rejects_relative_directory_symlink_escape(tmp_path: Path) -> None:
     root = tmp_path / "artifacts"
     outside = tmp_path / "outside"

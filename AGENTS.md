@@ -35,6 +35,12 @@ AFS Defaults
 - Do not start training, embeddings, background agents, or domain MCP tooling unless the task explicitly needs that surface.
 - Use the host's native skill loader when available; AFS supplies skill roots and task context. Generic workflow coaching is optional; keep task constraints, permissions, and required checks.
 
+Swarm coordination
+- Poll `afs coord status --json` before multi-tool pending checks.
+- Claim work (`afs jobs claim` / `afs tasks claim`) and paths (`afs claims claim`) before editing shared trees.
+- Enable swarm profile with `AFS_SWARM_PROFILE=1` or `active_profile = "swarm"`; then accepted agreements (`afs handoff agree` / `afs board accepted`) are the default agreement surface. Non-swarm contexts stay opt-in.
+- `afs doctor --fix` creates `.afs/swarm/session.json` + doorbell stubs when swarm is on. Export `AFS_AGENT_NAME` for stream-scoped mail.
+
 Reference Material
 - Agent harness upgrade guide: `docs/AGENT_INTEGRATION_UPGRADE.md`
 - Compact startup and extension contracts: `docs/AGENT_CONTRACTS.md`

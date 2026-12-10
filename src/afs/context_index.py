@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -29,6 +30,16 @@ from .sensitivity import (
 DEFAULT_DB_FILENAME = "context_index.sqlite3"
 DEFAULT_MAX_FILE_SIZE_BYTES = 256 * 1024
 DEFAULT_MAX_CONTENT_CHARS = 12000
+DEFAULT_MAX_DB_BYTES = 512 * 1024 * 1024
+DEFAULT_QUERY_TIMEOUT_MS = 5000
+
+
+class OversizedIndexError(RuntimeError):
+    """Raised when an on-disk context index exceeds the configured size guard."""
+
+
+class IndexQueryTimeoutError(RuntimeError):
+    """Raised when a context-index query exceeds the configured timeout."""
 INDEX_HEALTH_MOUNT_TYPES: tuple[MountType, ...] = (
     MountType.MEMORY,
     MountType.KNOWLEDGE,
@@ -210,6 +221,86 @@ class ContextSQLiteIndex:
     @property
     def db_path(self) -> Path:
         return self._db_path
+
+    def db_size_bytes(self) -> int:
+        try:
+            return int(self._db_path.stat().st_size)
+        except OSError:
+            return 0
+
+    def freelist_bytes(self) -> int:
+        """Best-effort estimate of reclaimable free pages (0 when unavailable)."""
+
+        if not self._db_path.exists():
+            return 0
+        try:
+            with self._connect(install_timeout=False) as connection:
+                page_count = int(connection.execute("PRAGMA page_count").fetchone()[0])
+                freelist = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
+                page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+        except sqlite3.Error:
+            return 0
+        return max(0, freelist) * max(0, page_size) if page_count else 0
+
+    def is_oversized(self, *, max_db_bytes: int | None = None) -> bool:
+        limit = (
+            max_db_bytes
+            if isinstance(max_db_bytes, int) and max_db_bytes > 0
+            else int(getattr(self._manager.config.context_index, "max_db_bytes", DEFAULT_MAX_DB_BYTES))
+        )
+        return self.db_size_bytes() >= limit
+
+    def assert_queryable(self, *, max_db_bytes: int | None = None) -> None:
+        """Refuse hot-path queries against an oversized on-disk index."""
+
+        limit = (
+            max_db_bytes
+            if isinstance(max_db_bytes, int) and max_db_bytes > 0
+            else int(getattr(self._manager.config.context_index, "max_db_bytes", DEFAULT_MAX_DB_BYTES))
+        )
+        size = self.db_size_bytes()
+        if size >= limit:
+            raise OversizedIndexError(
+                f"context index oversized ({size} bytes >= {limit}): {self._db_path} "
+                "(hint: run `afs doctor --fix` or VACUUM / context.index.rebuild)"
+            )
+
+    def maybe_vacuum(self, *, force: bool = False, max_db_bytes: int | None = None) -> dict[str, Any]:
+        """VACUUM when forced or the on-disk DB exceeds the size guard."""
+
+        before = self.db_size_bytes()
+        limit = (
+            max_db_bytes
+            if isinstance(max_db_bytes, int) and max_db_bytes > 0
+            else int(getattr(self._manager.config.context_index, "max_db_bytes", DEFAULT_MAX_DB_BYTES))
+        )
+        freelist = self.freelist_bytes()
+        should_vacuum = force or before >= limit or freelist >= max(limit // 4, 64 * 1024 * 1024)
+        if not should_vacuum:
+            return {
+                "vacuumed": False,
+                "db_path": str(self._db_path),
+                "bytes_before": before,
+                "bytes_after": before,
+                "freelist_bytes": freelist,
+                "max_db_bytes": limit,
+            }
+        # VACUUM cannot run inside an open transaction (the normal _connect wrapper).
+        connection = self._open_connection(install_timeout=False)
+        try:
+            connection.isolation_level = None
+            connection.execute("VACUUM")
+        finally:
+            connection.close()
+        after = self.db_size_bytes()
+        return {
+            "vacuumed": True,
+            "db_path": str(self._db_path),
+            "bytes_before": before,
+            "bytes_after": after,
+            "freelist_bytes": freelist,
+            "max_db_bytes": limit,
+        }
 
     def rebuild(
         self,
@@ -1336,28 +1427,32 @@ class ContextSQLiteIndex:
             )
             params.extend((relative_prefix, descendant_prefix, descendant_prefix))
 
-        with self._connect() as connection:
-            return connection.execute(
-                f"""
-                SELECT
-                    fi.mount_type,
-                    fi.relative_path,
-                    fi.absolute_path,
-                    fi.is_dir,
-                    fi.size_bytes,
-                    fi.modified_at,
-                    fi.indexed_at,
-                    fi.content_text,
-                    bm25(file_index_fts) AS relevance_score
-                FROM file_index_fts
-                JOIN file_index fi ON fi.id = file_index_fts.rowid
-                WHERE file_index_fts MATCH ?
-                  AND {" AND ".join(where)}
-                ORDER BY relevance_score ASC, fi.is_dir ASC, fi.modified_at DESC, fi.relative_path ASC
-                LIMIT ?
-                """,
-                [fts_query, *params, limit],
-            ).fetchall()
+        with self._connect(install_timeout=True) as connection:
+            try:
+                return connection.execute(
+                    f"""
+                    SELECT
+                        fi.mount_type,
+                        fi.relative_path,
+                        fi.absolute_path,
+                        fi.is_dir,
+                        fi.size_bytes,
+                        fi.modified_at,
+                        fi.indexed_at,
+                        fi.content_text,
+                        bm25(file_index_fts) AS relevance_score
+                    FROM file_index_fts
+                    JOIN file_index fi ON fi.id = file_index_fts.rowid
+                    WHERE file_index_fts MATCH ?
+                      AND {" AND ".join(where)}
+                    ORDER BY relevance_score ASC, fi.is_dir ASC, fi.modified_at DESC, fi.relative_path ASC
+                    LIMIT ?
+                    """,
+                    [fts_query, *params, limit],
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                self._reraise_query_timeout(exc)
+                raise
 
     def _query_with_like(
         self,
@@ -1389,26 +1484,30 @@ class ContextSQLiteIndex:
             )
             params.extend([token, token])
 
-        with self._connect() as connection:
-            return connection.execute(
-                f"""
-                SELECT
-                    mount_type,
-                    relative_path,
-                    absolute_path,
-                    is_dir,
-                    size_bytes,
-                    modified_at,
-                    indexed_at,
-                    content_text,
-                    NULL AS relevance_score
-                FROM file_index
-                WHERE {" AND ".join(where)}
-                ORDER BY is_dir ASC, modified_at DESC, relative_path ASC
-                LIMIT ?
-                """,
-                [*params, limit],
-            ).fetchall()
+        with self._connect(install_timeout=True) as connection:
+            try:
+                return connection.execute(
+                    f"""
+                    SELECT
+                        mount_type,
+                        relative_path,
+                        absolute_path,
+                        is_dir,
+                        size_bytes,
+                        modified_at,
+                        indexed_at,
+                        content_text,
+                        NULL AS relevance_score
+                    FROM file_index
+                    WHERE {" AND ".join(where)}
+                    ORDER BY is_dir ASC, modified_at DESC, relative_path ASC
+                    LIMIT ?
+                    """,
+                    [*params, limit],
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                self._reraise_query_timeout(exc)
+                raise
 
     def _row_to_payload(
         self,
@@ -2164,21 +2263,54 @@ class ContextSQLiteIndex:
         except sqlite3.OperationalError:
             pass
 
-    def _open_connection(self) -> sqlite3.Connection:
+    def _query_timeout_ms(self) -> int:
+        configured = getattr(
+            self._manager.config.context_index,
+            "query_timeout_ms",
+            DEFAULT_QUERY_TIMEOUT_MS,
+        )
+        if not isinstance(configured, int) or configured < 100:
+            return DEFAULT_QUERY_TIMEOUT_MS
+        return configured
+
+    def _install_query_timeout(self, connection: sqlite3.Connection) -> None:
+        timeout_ms = self._query_timeout_ms()
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+
+        def _progress_handler() -> int:
+            return 1 if time.monotonic() >= deadline else 0
+
+        # Interrupt long FTS/LIKE scans so a single MCP call cannot wedge stdio.
+        connection.set_progress_handler(_progress_handler, 1000)
+
+    @staticmethod
+    def _reraise_query_timeout(exc: sqlite3.OperationalError) -> None:
+        message = str(exc).lower()
+        if "interrupted" in message or "cancel" in message:
+            raise IndexQueryTimeoutError(
+                "context index query timed out "
+                "(hint: narrow the query or run `afs doctor --fix` / VACUUM)"
+            ) from exc
+
+    def _open_connection(self, *, install_timeout: bool = False) -> sqlite3.Connection:
         self._assert_managed_db_safe(require_parent=True)
         connection = sqlite3.connect(self._db_path, timeout=5.0)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout=5000")
+        if install_timeout:
+            self._install_query_timeout(connection)
         return connection
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, install_timeout: bool = False) -> Iterator[sqlite3.Connection]:
         """Yield a connection that commits or rolls back, then always closes."""
-        connection = self._open_connection()
+        connection = self._open_connection(install_timeout=install_timeout)
         try:
             with connection:
                 yield connection
         finally:
+            if install_timeout:
+                connection.set_progress_handler(None, 0)
             connection.close()
 
     @staticmethod

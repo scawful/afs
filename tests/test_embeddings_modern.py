@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import builtins
 import json
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
@@ -145,9 +146,9 @@ def test_gemini_sdk_batch_embed(monkeypatch: pytest.MonkeyPatch) -> None:
             self.models = _FakeModels()
 
     fake_genai = SimpleNamespace(Client=_FakeClient)
-    import google
-
+    google = ModuleType("google")
     monkeypatch.setattr(google, "genai", fake_genai, raising=False)
+    monkeypatch.setitem(sys.modules, "google", google)
 
     embed = create_embed_fn("gemini", model="gemini-embedding-2", api_key="test-key")
     vectors = embed_texts(embed, ["alpha", "beta"], batch_size=8)

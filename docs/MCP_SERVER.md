@@ -208,13 +208,17 @@ hints, or an explicit full-catalog/debug launch:
 - `messages.send`
 - `messages.read`
 - `messages.ack`
+- `note.create` / `note.read` / `note.list`
+- `skill.match` / `skill.read`
+- `handoff.create` / `handoff.read` / `handoff.list` / `handoff.ack`
+- `approvals.list`
+- `task.list`
 
 Full-catalog companions for less frequent workflows:
 
 - `context.search`
-- `note.create` / `note.read` / `note.list`
-- `handoff.create` / `handoff.read` / `handoff.list`
-- `skill.match` / `skill.read`
+- `handoff.revise` / `handoff.close` / `handoff.threads`
+- `task.create` / `task.claim` / `task.complete`
 
 `messages.read` with `to` returns that agent's inbox: directed messages plus
 broadcasts (`to` of `all`, `*` or `everyone`), each with a `state` of
@@ -346,13 +350,24 @@ back to `LIKE` matching if FTS is unavailable on the host SQLite build.
 matching paths or file contents.
 `context.write`/`fs.write`, `context.delete`/`fs.delete`, and
 `context.move`/`fs.move` attempt incremental index sync so query results stay
-fresh without a full rebuild. With `auto_index=true` (default),
-`context.query` also auto-refreshes when it detects stale path/content metadata
-via mount fingerprints, including external renames that keep file counts stable.
+fresh without a full rebuild. Ordinary MCP queries follow configured
+`auto_index` and `auto_refresh` settings. Both default off in swarm mode.
+Set `auto_index=true` to build missing entries, `auto_refresh=true` to
+check existing entries for drift, or run `afs doctor --fix` for maintenance.
+Use `limit` and `content_budget_chars` to bound output. The defaults are
+25 results and 12,000 content/excerpt characters. Truncated results keep their
+paths so callers can open the original files. Oversized indexes
+(`context_index.max_db_bytes`, default 512MiB) return a structured error with a
+doctor/VACUUM hint instead of wedging the single-threaded MCP stdio loop.
 In a v2 central context, `context.query` auto-indexing and
 `context.index.rebuild` traverse and replace only the authorized current-project
 and `common` prefixes. Queue-wide indexing is available only when the caller
 sets the explicit `all_projects: true` administration boundary.
+
+`task.list` returns 25 summaries by default. Pass `offset` using
+`next_offset` for another page and `include_context=true` to retrieve
+the stored task payload. `due_by` selects open due work. `assigned_to`
+filters by owner. V2 task operations use the selected project scope.
 
 Work-context MCP tools stay deliberately narrow. `work.communication.preflight`
 combines stored tone/style evidence, optional opt-in personal context, pending
@@ -474,14 +489,16 @@ max_content_chars = 12000
 
 - `context.write` / move / delete sync the index without embedding full file
   bodies by default (`mutation_include_content = false`).
-- `context.query` leaves `auto_refresh` off unless the caller opts in.
+- Swarm `context.query` skips automatic indexing and refresh unless the caller opts in.
 - `context.status` prefers SQLite file counts over walking mounts.
 - `messages.*` stores mail in `hivemind/messages.sqlite3` (sessions, acks,
   subscriptions, claims). Legacy per-agent JSON files are imported on first
   open; pass `include_legacy=true` on `messages.read` only when you need a
   forced re-scan.
-- Default `tools/list` is the slim catalog (context + messages + notes +
-  handoffs + skills). The exact set is frozen as
+- `AFS_MCP_TOOL_CATALOG=core` advertises five context tools for native hosts.
+  `AFS_TOOL_PROFILE=work` advertises and permits workspace files, tasks,
+  messages, communication preflight, and approval review.
+- Default `tools/list` retains the slim coordination catalog. The exact set is frozen as
   `afs.mcp.catalog.FROZEN_SLIM_MCP_TOOLS` and guarded in CI—growing slim
   requires a CHANGELOG note plus an allowlist update. Use
   `AFS_MCP_TOOL_CATALOG=full` for the full surface (including deprecated

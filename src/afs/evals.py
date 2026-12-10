@@ -49,6 +49,11 @@ _OBSERVE_TOOLS = frozenset(
         "skill.read",
         "handoff.read",
         "handoff.list",
+        "approvals.list",
+        "task.list",
+        # CLI swarm poll helpers (underscore names so they are not counted as MCP).
+        "coord_status",
+        "claims_list",
         "read",
         "list",
         "query",
@@ -65,12 +70,18 @@ _ACT_TOOLS = frozenset(
         "messages.ack",
         "note.create",
         "handoff.create",
+        "handoff.ack",
+        "claims_claim",
+        "claims_release",
+        "jobs_claim",
+        "tasks_claim",
         "write",
         "edit",
         "apply",
         "act",
         "send",
         "ack",
+        "claim",
     }
 )
 

@@ -6,7 +6,7 @@ Canonical operator and multi-harness playbook for running **AFS (`afs-lite`)** a
 
 ## 1. Core Design: `afs-lite` & the Frozen 16-Tool MCP Surface
 
-Empirical telemetry across 14 months of AFS usage (`70,063` MCP calls) established that **2 tools (`context.read`, `context.write`) cover 74.1%** of invocations and **5 tools (`context.*` + `messages.*`) cover 97.2%**. Expose only the frozen slim MCP surface (`FROZEN_SLIM_MCP_TOOLS`, 16 tools) to coding agents:
+Empirical telemetry across 14 months of AFS usage (`70,063` MCP calls) established that **2 tools (`context.read`, `context.write`) cover 74.1%** of invocations and **5 tools (`context.*` + `messages.*`) cover 97.2%**. Expose only the frozen slim MCP surface (`FROZEN_SLIM_MCP_TOOLS`, 19 tools) to coding agents. Prefer `afs coord status --json` before multi-tool pending polls:
 
 - **Context & discovery**: `context.status`, `context.query`, `context.read`, `context.list`, `context.write`
 - **Hivemind coordination**: `messages.send`, `messages.read`, `messages.ack`
@@ -68,7 +68,7 @@ See [`docs/EMBEDDINGS_AND_EVALS.md`](EMBEDDINGS_AND_EVALS.md) for the model tabl
 
 ## 5. Agentic Evals & CI Regression Gating
 
-Use [`src/afs/evals.py`](../src/afs/evals.py) via `afs eval` to catch regressions across retrieval, context packing, safety gates, and agent trajectories:
+Use `afs eval` to catch regressions across retrieval, context packing, safety gates, and agent trajectories:
 
 ```bash
 # Run the starter multi-surface suite and persist metrics to the context ledger

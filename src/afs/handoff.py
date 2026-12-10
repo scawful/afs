@@ -397,11 +397,10 @@ class HandoffStore:
             normalized_revision_id = _safe_identifier(
                 revision_id or uuid.uuid4().hex, field_name="revision_id"
             )
-            if self.read(session_id=normalized_revision_id) is not None:
+            if self.scope_id == "common" and self._read_legacy(normalized_revision_id) is not None:
                 raise FileExistsError(f"handoff revision already exists: {normalized_revision_id}")
 
-            revisions = self.list_revisions(normalized_stream_id)
-            if revisions and revisions[0].closed:
+            if self._stream_is_closed(normalized_stream_id):
                 raise ValueError(f"handoff stream is closed: {normalized_stream_id}")
 
             revision_claim = self._claim_revision_id(normalized_revision_id)
@@ -516,7 +515,10 @@ class HandoffStore:
             safe_stream = _safe_identifier(stream_id, field_name="stream_id")
 
         packets: dict[str, HandoffPacket] = {}
-        for artifact in self._codec.iter_artifacts(kind="handoff"):
+        for artifact in self._codec.iter_artifacts(
+            kind="handoff",
+            relative_dir=safe_stream,
+        ):
             packet = self._packet_from_artifact(artifact)
             if packet is None:
                 continue
@@ -920,6 +922,15 @@ class HandoffStore:
                 acknowledged.append(actor)
         closed = packet.closed or packet.stream_id in event_state.closed_streams
         return replace(packet, acknowledged_by=acknowledged, closed=closed)
+
+    def _stream_is_closed(self, stream_id: str) -> bool:
+        if stream_id in self._load_event_state().closed_streams:
+            return True
+        # Legacy JSON could carry closure directly on its latest revision.
+        if any(self._legacy_sources()):
+            revisions = self.list(stream_id=stream_id, limit=1)
+            return bool(revisions and revisions[0].closed)
+        return False
 
     def _load_event_state(self) -> _EventState:
         acknowledged: dict[str, list[str]] = {}
