@@ -491,9 +491,26 @@ def jobs_seed_command(args: argparse.Namespace) -> int:
 
 
 def jobs_claim_command(args: argparse.Namespace) -> int:
+    from ..work_claims import WorkClaimConflict, WorkClaimStore
+
     context_path = _resolve_context(args)
-    job = AgentJobQueue(context_path).claim(args.job_id, args.agent)
-    print(json.dumps(job.to_dict(), indent=2) if args.json else f"claimed: {job.id}")
+    lease_seconds = int(getattr(args, "lease_seconds", 3600) or 3600)
+    store = WorkClaimStore(context_path)
+    try:
+        with store.claiming(args.agent, "agent_job", args.job_id, lease_seconds=lease_seconds) as work_claim:
+            job = AgentJobQueue(context_path).claim(args.job_id, args.agent)
+    except WorkClaimConflict as exc:
+        if args.json:
+            print(json.dumps({"error": "conflict", "existing": exc.existing}, indent=2))
+        else:
+            print(f"conflict: {exc}")
+        return 1
+    except (FileNotFoundError, ValueError) as exc:
+        print(str(exc))
+        return 1
+    payload = job.to_dict()
+    payload["work_claim"] = work_claim.to_dict()
+    print(json.dumps(payload, indent=2) if args.json else f"claimed: {job.id}")
     return 0
 
 
@@ -809,10 +826,13 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     seed.add_argument("--json", action="store_true")
     seed.set_defaults(func=jobs_seed_command)
 
-    claim = jobs_sub.add_parser("claim", help="Move a queued job to running.")
+    claim = jobs_sub.add_parser(
+        "claim", help="Claim a queued job (atomic SQLite gate + markdown move)."
+    )
     _add_context_args(claim)
     claim.add_argument("job_id")
     claim.add_argument("--agent", required=True)
+    claim.add_argument("--lease-seconds", type=int, default=3600)
     claim.add_argument("--json", action="store_true")
     claim.set_defaults(func=jobs_claim_command)
 

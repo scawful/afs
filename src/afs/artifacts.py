@@ -602,9 +602,25 @@ class MarkdownArtifactCodec:
             body = body[1:]
         return MarkdownArtifact(metadata=metadata, body=body, path=resolved)
 
-    def iter_artifacts(self, *, kind: str | None = None) -> Iterator[MarkdownArtifact]:
+    def iter_artifacts(
+        self,
+        *,
+        kind: str | None = None,
+        relative_dir: str | None = None,
+    ) -> Iterator[MarkdownArtifact]:
         self._assert_root_binding()
-        for path in sorted(self.root.rglob("*.md")):
+        if relative_dir is None:
+            search_root = self.root
+        else:
+            safe_dir = _validate_safe_segment(relative_dir, field_name="relative_dir")
+            search_root = assert_no_linklike_components(
+                self.root / safe_dir,
+                boundary=self.root,
+                allow_missing=True,
+            )
+            if not search_root.is_dir():
+                return
+        for path in sorted(search_root.rglob("*.md")):
             try:
                 artifact = self.read(path)
             except (OSError, ValueError):

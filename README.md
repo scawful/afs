@@ -39,6 +39,21 @@ Use the wrapper script for reliable local development and agent invocation; it s
 ./scripts/afs --help
 ```
 
+### Windows PowerShell
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+$afs = (Resolve-Path .\.venv\Scripts\afs.exe).Path
+& $afs --help
+```
+
+In a workspace folder, run `& $afs context init --path .` and then
+`& $afs guide work` or `& $afs session bootstrap --short --json`. For MCP,
+set the command to the full path to `afs.exe` and use the arguments
+`mcp` and `serve`. See the [setup guide](docs/SETUP_GUIDE.md) for the first
+project workflow.
+
 ### Portable paths
 
 AFS does not require a `~/src` checkout or a specific internal-tools layout.

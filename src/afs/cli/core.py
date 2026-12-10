@@ -9,7 +9,7 @@ import os
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -803,24 +803,99 @@ def agents_watch_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def tasks_list_command(args: argparse.Namespace) -> int:
-    """List tasks from the items queue."""
+def _task_queue(args: argparse.Namespace):
+    from ..scopes import resolve_scope
     from ..tasks import TaskQueue
 
-    context_path = _resolve_command_context(args)
-    queue = TaskQueue(context_path)
-    tasks = queue.list(status=args.status if hasattr(args, "status") else None)
+    config = Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+    project, context, _override, _directory = resolve_context_paths(args, load_manager(config))
+    scope = resolve_scope(context, requester_path=project, common=project == context)
+    return TaskQueue(context, scope_id=scope.scope_id)
+
+
+def tasks_create_command(args: argparse.Namespace) -> int:
+    task = _task_queue(args).create(
+        args.title.strip(), created_by=args.created_by, priority=args.priority, due=args.due
+    )
+    print(json.dumps(task.to_dict(), indent=2) if args.json else f"created: {task.id} {task.title}")
+    return 0
+
+
+def session_quota_command(args: argparse.Namespace) -> int:
+    from ..agents.guardrails import QuotaTracker
+
+    tracker = QuotaTracker()
+    providers = {
+        name: {**usage, "can_call": tracker.can_call(name)}
+        for name, usage in tracker.usage_summary().items()
+    }
+    if args.json:
+        print(json.dumps({"source": "local_afs_guardrails", "providers": providers}, indent=2))
+        return 0
+    print("Local AFS guardrail usage (UTC windows)")
+    for name, usage in providers.items():
+        if name == "local":
+            continue
+        decision = "available" if usage["can_call"] else "limit reached"
+        print(
+            f"{name}: {usage['calls_this_hour']}/{usage['hourly_limit']} hourly, "
+            f"{usage['calls_today']}/{usage['daily_limit']} daily, "
+            f"${usage['cost_today_usd']:.2f}/${usage['cost_ceiling_usd']:.2f} recorded; {decision}"
+        )
+    return 0
+
+
+def tasks_complete_command(args: argparse.Namespace) -> int:
+    task = _task_queue(args).complete(args.task_id)
+    print(json.dumps(task.to_dict(), indent=2) if args.json else f"completed: {task.id}")
+    return 0
+
+
+def tasks_list_command(args: argparse.Namespace) -> int:
+    """List tasks from the items queue."""
+    tasks = _task_queue(args).list(
+        status=args.status, due_by=args.due_by, assigned_to=args.assigned_to
+    )
+    if args.json:
+        print(json.dumps([t.to_dict() for t in tasks], indent=2))
+        return 0
     if not tasks:
         print("no tasks")
-        print(_hint("create tasks via MCP: task.create / task.list / task.claim"))
-        print(_hint("or shell: afs-task 'Fix lint errors'"))
-        return 0
-    if hasattr(args, "json") and args.json:
-        print(json.dumps([t.to_dict() for t in tasks], indent=2))
+        print(_hint('create a task with: afs tasks create "Review project notes"'))
         return 0
     for task in tasks:
         assigned = f" -> {task.assigned_to}" if task.assigned_to else ""
-        print(f"{task.id}\t[{task.status}]\tp{task.priority}\t{task.title}{assigned}")
+        due = f"\tdue {task.due}" if task.due else ""
+        print(f"{task.id}\t[{task.status}]\tp{task.priority}\t{task.title}{assigned}{due}")
+    return 0
+
+
+def tasks_claim_command(args: argparse.Namespace) -> int:
+    """Atomically claim a pending task (SQLite gate + markdown queue)."""
+    from ..work_claims import WorkClaimConflict, WorkClaimStore
+
+    queue = _task_queue(args)
+    context_path = _resolve_command_context(args)
+    lease_seconds = int(getattr(args, "lease_seconds", 3600) or 3600)
+    store = WorkClaimStore(context_path)
+    try:
+        with store.claiming(args.agent, "task", args.task_id, lease_seconds=lease_seconds) as work_claim:
+            task = queue.claim(args.task_id, args.agent)
+    except WorkClaimConflict as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"error": "conflict", "existing": exc.existing}, indent=2))
+        else:
+            print(f"conflict: {exc}")
+        return 1
+    except (FileNotFoundError, ValueError) as exc:
+        print(str(exc))
+        return 1
+    payload = task.to_dict()
+    payload["work_claim"] = work_claim.to_dict()
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"claimed: {task.id} -> {task.assigned_to}")
     return 0
 
 
@@ -2381,8 +2456,35 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     tasks_ls = tasks_sub.add_parser("list", help="List tasks.")
     add_context_args(tasks_ls)
     tasks_ls.add_argument("--status", help="Filter by status.")
+    tasks_ls.add_argument("--assigned-to", help="Filter by owner.")
+    tasks_ls.add_argument("--due-by", type=date.fromisoformat, help="Open tasks due on or before YYYY-MM-DD.")
     tasks_ls.add_argument("--json", action="store_true", help="Output JSON.")
     tasks_ls.set_defaults(func=tasks_list_command)
+
+    tasks_create = tasks_sub.add_parser("create", help="Record a task in the current scope.")
+    add_context_args(tasks_create)
+    tasks_create.add_argument("title")
+    tasks_create.add_argument("--created-by", default="")
+    tasks_create.add_argument("--priority", type=int, choices=range(1, 11), default=5)
+    tasks_create.add_argument("--due", type=date.fromisoformat, help="Due date (YYYY-MM-DD).")
+    tasks_create.add_argument("--json", action="store_true", help="Output JSON.")
+    tasks_create.set_defaults(func=tasks_create_command)
+
+    tasks_complete = tasks_sub.add_parser("complete", help="Complete a task in the current scope.")
+    add_context_args(tasks_complete)
+    tasks_complete.add_argument("task_id")
+    tasks_complete.add_argument("--json", action="store_true", help="Output JSON.")
+    tasks_complete.set_defaults(func=tasks_complete_command)
+
+    tasks_claim = tasks_sub.add_parser(
+        "claim", help="Claim a pending task (atomic SQLite gate + items queue)."
+    )
+    add_context_args(tasks_claim)
+    tasks_claim.add_argument("task_id")
+    tasks_claim.add_argument("--agent", required=True)
+    tasks_claim.add_argument("--lease-seconds", type=int, default=3600)
+    tasks_claim.add_argument("--json", action="store_true", help="Output JSON.")
+    tasks_claim.set_defaults(func=tasks_claim_command)
 
     # memory
     memory_parser = subparsers.add_parser("memory", help="Durable memory maintenance.")
@@ -2434,6 +2536,9 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
         help="Session bootstrap and handoff helpers.",
     )
     session_sub = session_parser.add_subparsers(dest="session_command")
+    session_quota = session_sub.add_parser("quota", help="Inspect local AFS provider guardrail usage.")
+    session_quota.add_argument("--json", action="store_true", help="Output JSON.")
+    session_quota.set_defaults(func=session_quota_command)
     session_bootstrap = session_sub.add_parser(
         "bootstrap",
         help="Build a startup packet from context health, scratchpad, tasks, messages, and memory.",

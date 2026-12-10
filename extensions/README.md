@@ -14,6 +14,32 @@ extensions/
     knowledge/
 ```
 
+## Run the bundled example
+
+`example_work` registers a read-only task source with one fixture. From the
+checkout root, point AFS at the extension directory and opt in.
+
+```bash
+export AFS_EXTENSION_DIRS="$PWD/extensions"
+export AFS_ENABLED_EXTENSIONS=example_work
+afs plugins --json
+afs sources list --json
+afs sources status --path . --json
+```
+
+In PowerShell use `$env:AFS_EXTENSION_DIRS = Join-Path $PWD 'extensions'` and
+`$env:AFS_ENABLED_EXTENSIONS = 'example_work'`. In a disposable v1 context,
+preview records with `afs sources sync --provider example_work_tasks --path . --json`.
+Use `--apply` to write them to that context. V2 supports listing and status
+for sources; scoped source ingestion is pending.
+
+Copy the example to a separate extension directory, give it unique extension,
+provider, and Python module names, and replace the fixture with a narrowly
+scoped read. Use the same API for calendar, CRM, ticket, or document adapters.
+Add one representative workflow to the eval suite and measure task success,
+tool calls, output size, and elapsed time before and after enabling the
+extension. Use `afs guide extensions` to find the workflow from any install.
+
 ## Manifest Schema
 
 ```toml
@@ -49,7 +75,7 @@ extension_dirs = ["./extensions"]
 ```
 
 - Environment overrides:
-- `AFS_EXTENSION_DIRS` (`:` separated)
+- `AFS_EXTENSION_DIRS` (OS path separator, semicolon on Windows and colon on POSIX)
 - `AFS_ENABLED_EXTENSIONS` (comma/space separated)
 
 ## MCP Tool Extension Point

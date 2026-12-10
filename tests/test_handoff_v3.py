@@ -279,6 +279,31 @@ def test_acknowledge_and_close_do_not_rewrite_revision(tmp_path: Path) -> None:
         )
 
 
+def test_create_revision_uses_event_closed_state_with_many_streams(
+    tmp_path: Path,
+) -> None:
+    store = HandoffStore(tmp_path / ".context")
+    noise = [
+        store.create_revision(title=f"Noise {index}", agent_name="producer")
+        for index in range(40)
+    ]
+    target = store.create_revision(title="Target", agent_name="producer")
+    assert store.close(target.stream_id, actor="human") is True
+
+    listed = store.list_revisions(target.stream_id)
+    assert len(listed) == 1
+    assert listed[0].closed is True
+    assert all(item.stream_id != target.stream_id for item in noise)
+
+    with pytest.raises(ValueError, match="stream is closed"):
+        store.create_revision(
+            title="Blocked",
+            agent_name="producer",
+            stream_id=target.stream_id,
+            supersedes=target.revision_id,
+        )
+
+
 def test_concurrent_acknowledgements_are_complete_jsonl_events(tmp_path: Path) -> None:
     store = HandoffStore(tmp_path / ".context")
     packet = store.create_revision(

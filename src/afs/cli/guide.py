@@ -18,6 +18,40 @@ class GuideTopic:
 
 
 GUIDES: dict[str, GuideTopic] = {
+    "work": GuideTopic(
+        name="work",
+        title="Project and Professional Work",
+        summary="Track commitments, due dates, notes, and conversations in one workspace.",
+        commands=[
+            ("afs context init --path .", "open a context for a project folder"),
+            ('afs tasks create "Review kickoff notes" --due 2027-01-15', "capture a dated follow-up"),
+            ("afs tasks list --due-by 2027-01-15", "review open work due by a date"),
+            ("afs coord status --agent NAME", "see messages, handoffs, and open work"),
+            ("afs work people list", "look up people in the workspace"),
+            ("afs work communication preflight", "prepare a draft with relevant context"),
+            ("afs board accepted", "review task agreements after teammates accept them"),
+        ],
+        notes=[
+            "Use the same person or agent name when claiming work and checking messages.",
+            "For calendar invitations and delivered reminders, use your calendar or a workspace extension.",
+        ],
+    ),
+    "extensions": GuideTopic(
+        name="extensions",
+        title="Build a Workspace Extension",
+        summary="Add a workspace-specific source, tool, skill, or integration to AFS.",
+        commands=[
+            ("afs insights reflect --limit 50 --json", "find a repeated, evidenced failure in v2"),
+            ("afs plugins --json", "check discovery and validation errors"),
+            ("afs doctor", "check the extension contract and MCP catalog"),
+            ("afs guide work", "verify the new capability through an ordinary work flow"),
+        ],
+        notes=[
+            "Start with extensions/example_work/extension.toml and the API in extensions/README.md.",
+            "Keep tools full-catalog-only unless the intended client explicitly needs their schemas.",
+            "Compare the same task with and without the extension before enabling it for other users.",
+        ],
+    ),
     "start": GuideTopic(
         name="start",
         title="Getting Started",

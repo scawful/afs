@@ -30,6 +30,7 @@ from . import (
     bundle,
     cache,
     calibration,
+    claims,
     claude,
     context,
     coordination,
@@ -238,6 +239,7 @@ def build_parser(argv: Iterable[str] | None = None) -> argparse.ArgumentParser:
     next_action.register_parsers(subparsers)
     friendly.register_parsers(subparsers)
     coordination.register_parsers(subparsers)
+    claims.register_parsers(subparsers)
 
     # Register scoped local research and human-reviewed insight lifecycles.
     insights.register_parsers(subparsers)

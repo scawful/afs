@@ -129,6 +129,58 @@ jobs:
         tests/test_optimization_decision.py
         tests/test_guardrails.py
 
+  windows-core:
+    name: Windows Core (${{ matrix.python-version }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12']
+
+    steps:
+    - uses: actions/checkout@v7.0.0
+
+    - name: Set up Python
+      uses: actions/setup-python@v6.3.0
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install test dependencies
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install -e ".[test]"
+
+    - name: Smoke test the installed CLI in PowerShell
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $env:AFS_CONFIG_HOME = Join-Path $env:RUNNER_TEMP 'afs config'
+        $env:AFS_CONTEXT_ROOT = Join-Path $env:RUNNER_TEMP 'afs context'
+        $workspace = Join-Path $env:RUNNER_TEMP 'afs workspace'
+        New-Item -ItemType Directory -Path $workspace | Out-Null
+        Set-Location $workspace
+        afs init --workspace-path . --context-root "$env:AFS_CONTEXT_ROOT"
+        afs context init --path .
+        afs session bootstrap --short --json
+        afs coord status --json
+        afs guide work
+        $task = afs tasks create "Check Windows follow-up" --due 2027-01-15 --json | ConvertFrom-Json
+        afs tasks claim $task.id --agent windows-ci
+        $due = afs tasks list --due-by 2027-01-15 --json | ConvertFrom-Json
+        if ($due.id -ne $task.id) { throw "New task is missing from the due list" }
+        afs tasks complete $task.id
+
+    - name: Run Windows core path, coordination and migration gate tests
+      run: >-
+        python -m pytest -q
+        tests/test_path_safety.py
+        tests/test_claims.py
+        tests/test_work_claims.py
+        tests/test_coord_status.py
+        tests/test_swarm_profile.py
+        tests/test_layout_migration.py::test_migration_fails_closed_without_private_destination_permissions
+        --tb=short
+
   build-docs:
     name: Build Documentation
     runs-on: ubuntu-latest

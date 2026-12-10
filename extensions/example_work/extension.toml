@@ -1,5 +1,5 @@
 name = "example_work"
-description = "Example extension manifest"
+description = "Read-only example of a professional-work context source"
 api_version = 1
 
 knowledge_mounts = ["knowledge"]
@@ -8,6 +8,13 @@ model_registries = ["registry"]
 
 cli_modules = []
 policies = []
+
+[[context_sources]]
+name = "example_work_tasks"
+module = "afs_example_work_tasks"
+factory = "register_context_source_provider"
+description = "Example project follow-ups"
+kinds = ["task"]
 
 [hooks]
 before_context_read = []

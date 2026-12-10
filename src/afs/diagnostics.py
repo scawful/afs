@@ -18,6 +18,7 @@ import filecmp
 import importlib
 import json
 import logging
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -547,11 +548,31 @@ def check_context_index(config_path: Path | None = None) -> DiagnosticResult:
             message=f"Context index unavailable: {exc}",
         )
 
-    def _fix() -> str:
+    def _fix_rebuild() -> str:
         rebuilt = manager.rebuild_context_index(context_root)
         written = int(rebuilt.get("rows_written", 0))
         deleted = int(rebuilt.get("rows_deleted", 0))
         return f"Rebuilt context index ({written} rows written, {deleted} rows deleted)"
+
+    def _fix_vacuum_then_rebuild_if_needed() -> str:
+        vacuumed = index.maybe_vacuum(force=True)
+        parts = [
+            (
+                f"Vacuumed context index "
+                f"({vacuumed.get('bytes_before', 0)} -> {vacuumed.get('bytes_after', 0)} bytes)"
+            )
+            if vacuumed.get("vacuumed")
+            else "Context index VACUUM skipped"
+        ]
+        if index.needs_health_refresh() or not index.has_entries():
+            parts.append(_fix_rebuild())
+        return "; ".join(parts)
+
+    max_db_bytes = int(getattr(config.context_index, "max_db_bytes", 512 * 1024 * 1024))
+    db_size = index.db_size_bytes()
+    freelist_bytes = index.freelist_bytes()
+    oversized = db_size >= max_db_bytes
+    bloated = freelist_bytes >= max(max_db_bytes // 4, 64 * 1024 * 1024)
 
     if not index.has_entries():
         diff = index.diff()
@@ -559,11 +580,31 @@ def check_context_index(config_path: Path | None = None) -> DiagnosticResult:
             len(diff.get(bucket, []))
             for bucket in ("added", "modified", "deleted")
         )
-        if pending == 0:
+        if pending == 0 and not oversized and not bloated:
             return DiagnosticResult(
                 name="context_index",
                 status="ok",
                 message=f"Context index empty with no indexable content yet: {index.db_path}",
+            )
+        if pending == 0 and (oversized or bloated):
+            return DiagnosticResult(
+                name="context_index",
+                status="warn",
+                message=(
+                    f"Context index oversized/bloated "
+                    f"({db_size} bytes, freelist~{freelist_bytes}): {index.db_path}"
+                ),
+                fix_available=True,
+                fix_description="VACUUM the context index to reclaim free pages",
+                _fix_fn=_fix_vacuum_then_rebuild_if_needed,
+                details=[
+                    {
+                        "db_path": str(index.db_path),
+                        "db_size_bytes": db_size,
+                        "freelist_bytes": freelist_bytes,
+                        "max_db_bytes": max_db_bytes,
+                    }
+                ],
             )
         return DiagnosticResult(
             name="context_index",
@@ -571,7 +612,28 @@ def check_context_index(config_path: Path | None = None) -> DiagnosticResult:
             message=f"Context index is empty: {index.db_path}",
             fix_available=True,
             fix_description="Rebuild the context index",
-            _fix_fn=_fix,
+            _fix_fn=_fix_rebuild,
+        )
+
+    if oversized or bloated:
+        return DiagnosticResult(
+            name="context_index",
+            status="warn",
+            message=(
+                f"Context index oversized/bloated "
+                f"({db_size} bytes, freelist~{freelist_bytes}): {index.db_path}"
+            ),
+            fix_available=True,
+            fix_description="VACUUM the context index (then rebuild if still stale)",
+            _fix_fn=_fix_vacuum_then_rebuild_if_needed,
+            details=[
+                {
+                    "db_path": str(index.db_path),
+                    "db_size_bytes": db_size,
+                    "freelist_bytes": freelist_bytes,
+                    "max_db_bytes": max_db_bytes,
+                }
+            ],
         )
 
     if index.needs_health_refresh():
@@ -581,7 +643,7 @@ def check_context_index(config_path: Path | None = None) -> DiagnosticResult:
             message=f"Context index is stale: {index.db_path}",
             fix_available=True,
             fix_description="Rebuild the context index to match filesystem changes",
-            _fix_fn=_fix,
+            _fix_fn=_fix_rebuild,
         )
 
     summary = index.summary()
@@ -870,6 +932,129 @@ def check_mcp_server(
     )
 
 
+def check_swarm_coordination(config_path: Path | None = None) -> DiagnosticResult:
+    """Swarm profile: session/doorbell stubs and agreements adoption hints."""
+    try:
+        config, _manager, context_root = _load_runtime(config_path)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must report loader failures.
+        return DiagnosticResult(
+            name="swarm_coordination",
+            status="warn",
+            message=f"Cannot resolve context for swarm checks: {exc}",
+        )
+    from .swarm_profile import (
+        ensure_swarm_registration,
+        is_swarm_mode,
+        read_swarm_session,
+        session_registration_path,
+    )
+
+    if not is_swarm_mode(config=config):
+        return DiagnosticResult(
+            name="swarm_coordination",
+            status="ok",
+            message="Swarm profile off (set AFS_SWARM_PROFILE=1 or active_profile=swarm)",
+        )
+
+    session = read_swarm_session(context_root)
+    fixable: list[str] = []
+    advisories: list[str] = []
+    if not session.get("registered"):
+        fixable.append(f"session registration missing: {session_registration_path(context_root)}")
+    if not session.get("doorbell_writable"):
+        fixable.append(f"doorbell not writable: {session.get('doorbell_path')}")
+
+    advisories.append(
+        "swarm agreements default on: use `afs handoff agree` / `afs board accepted` "
+        "(non-swarm contexts: leave profile unset)"
+    )
+    agent_identity = os.environ.get("AFS_AGENT_NAME", "").strip() or os.environ.get(
+        "AFS_MCP_AGENT", ""
+    ).strip()
+    if not agent_identity:
+        advisories.append("MCP/agent identity unset (export AFS_AGENT_NAME for stream-scoped mail)")
+
+    if fixable:
+        def _fix() -> str:
+            result = ensure_swarm_registration(context_root, agent=agent_identity)
+            return (
+                f"ensured swarm session at {result['session_path']} "
+                f"and doorbell at {result['doorbell_path']}"
+            )
+
+        return DiagnosticResult(
+            name="swarm_coordination",
+            status="warn",
+            message="Swarm profile issues: " + "; ".join([*fixable, *advisories][:5]),
+            fix_available=True,
+            fix_description="Create .afs/swarm session + doorbell stubs",
+            _fix_fn=_fix,
+            details=[{"issue": item} for item in [*fixable, *advisories]],
+        )
+    return DiagnosticResult(
+        name="swarm_coordination",
+        status="ok",
+        message=(
+            f"Swarm OK: registered={session.get('registered')} "
+            f"doorbell={session.get('last_doorbell_at') or 'ready'}; "
+            + "; ".join(advisories)
+        ),
+        details=[{"advisory": item} for item in advisories],
+    )
+
+
+def check_path_claims(config_path: Path | None = None) -> DiagnosticResult:
+    """Warn when distinct agents hold overlapping active path claims."""
+    try:
+        _config, _manager, context_root = _load_runtime(config_path)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must report loader failures.
+        return DiagnosticResult(
+            name="path_claims",
+            status="warn",
+            message=f"Cannot resolve context for path claims: {exc}",
+        )
+    try:
+        from .claims import ClaimStore, paths_overlap
+
+        claims = ClaimStore(context_root).list_active()
+    except (OSError, ValueError, RuntimeError) as exc:
+        return DiagnosticResult(
+            name="path_claims",
+            status="warn",
+            message=f"Path claims unavailable: {exc}",
+        )
+    if not claims:
+        return DiagnosticResult(
+            name="path_claims",
+            status="ok",
+            message="No active path claims",
+        )
+    overlaps: list[str] = []
+    for index, left in enumerate(claims):
+        for right in claims[index + 1 :]:
+            if left.agent == right.agent:
+                continue
+            if paths_overlap(left.paths or [], right.paths or []):
+                overlaps.append(
+                    f"{left.agent}:{left.claim_id} overlaps {right.agent}:{right.claim_id}"
+                )
+    if overlaps:
+        return DiagnosticResult(
+            name="path_claims",
+            status="warn",
+            message=(
+                f"{len(overlaps)} overlapping path claim(s): "
+                + "; ".join(overlaps[:5])
+            ),
+            details=[{"overlap": item} for item in overlaps[:20]],
+        )
+    return DiagnosticResult(
+        name="path_claims",
+        status="ok",
+        message=f"{len(claims)} active path claim(s), no cross-agent overlaps",
+    )
+
+
 def check_agent_manifest() -> DiagnosticResult:
     """Validate the shared agent harness manifest and local sync state."""
     try:
@@ -1028,6 +1213,8 @@ def run_all_checks(
         ("skills", lambda: check_skills(config_path)),
         ("context_index", lambda: check_context_index(config_path)),
         ("storage_retention", lambda: check_storage_retention(config_path)),
+        ("path_claims", lambda: check_path_claims(config_path)),
+        ("swarm_coordination", lambda: check_swarm_coordination(config_path)),
         ("mcp_slim_census", lambda: check_mcp_slim_census(config_path)),
         ("mcp_server", lambda: check_mcp_server(config_path)),
     ]

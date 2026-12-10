@@ -491,8 +491,21 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                     },
                     "limit": {"type": "integer", "default": 25},
                     "include_content": {"type": "boolean", "default": False},
-                    "auto_index": {"type": "boolean", "default": True},
-                    "auto_refresh": {"type": "boolean", "default": False},
+                    "content_budget_chars": {
+                        "type": "integer", "minimum": 0, "maximum": 100000, "default": 12000,
+                        "description": "Combined result content and excerpt character budget (0 returns metadata only).",
+                    },
+                    "auto_index": {
+                        "type": "boolean",
+                        "description": (
+                            "When true, build an empty index before querying. "
+                            "Defaults to configuration in ordinary sessions and false in swarm mode."
+                        ),
+                    },
+                    "auto_refresh": {
+                        "type": "boolean",
+                        "description": "Refresh drifted mounts. Defaults to configuration outside swarm mode.",
+                    },
                     "refresh": {"type": "boolean", "default": False},
                     "max_file_size_bytes": {
                         "type": "integer",
@@ -706,6 +719,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_approvals_list,
+            catalog="slim",
         ),
         MCPToolDefinition(
             name="work.approvals.list",
@@ -924,6 +938,8 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "type": "object",
                 "properties": {
                     "context_path": {"type": "string"},
+                    "project_path": {"type": "string"},
+                    "due": {"type": "string", "description": "Due date (YYYY-MM-DD)."},
                     "title": {"type": "string", "description": "Task title."},
                     "created_by": {"type": "string", "description": "Creator agent name."},
                     "priority": {
@@ -943,11 +959,17 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
         ),
         MCPToolDefinition(
             name="task.list",
-            description="List tasks from the items queue.",
+            description="List a page of task summaries with optional owner, status and due-date filters.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "context_path": {"type": "string"},
+                    "project_path": {"type": "string"},
+                    "due_by": {"type": "string", "description": "Open tasks due by this date (YYYY-MM-DD)."},
+                    "assigned_to": {"type": "string", "description": "Filter by owner."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 25},
+                    "offset": {"type": "integer", "minimum": 0, "default": 0},
+                    "include_context": {"type": "boolean", "default": False},
                     "status": {
                         "type": "string",
                         "description": "Filter by status: pending, claimed, in_progress, done, failed.",
@@ -956,6 +978,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_task_list,
+            catalog="slim",
         ),
         MCPToolDefinition(
             name="task.claim",
@@ -964,6 +987,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "type": "object",
                 "properties": {
                     "context_path": {"type": "string"},
+                    "project_path": {"type": "string"},
                     "task_id": {"type": "string", "description": "Task ID to claim."},
                     "agent_name": {"type": "string", "description": "Agent claiming the task."},
                 },
@@ -979,6 +1003,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "type": "object",
                 "properties": {
                     "context_path": {"type": "string"},
+                    "project_path": {"type": "string"},
                     "task_id": {"type": "string", "description": "Task ID to complete."},
                     "result": {"type": "object", "description": "Optional result data."},
                 },
@@ -1754,6 +1779,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_handoff_ack,
+            catalog="slim",
         ),
         MCPToolDefinition(
             name="handoff.close",

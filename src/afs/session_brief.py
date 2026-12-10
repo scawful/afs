@@ -84,6 +84,19 @@ def _pending_handoffs(
     }
 
 
+def _pending_claims(context_path: Path, agent: str) -> dict[str, Any]:
+    from .claims import ClaimStore
+
+    claims = ClaimStore(context_path).list_active()
+    items = [claim.to_dict() for claim in claims]
+    return {
+        "total": len(items),
+        "items": items[:8],
+        "own": [c for c in items if agent and c.get("agent") == agent][:4],
+        "claim_command": "afs claims claim --agent NAME path...",
+    }
+
+
 def _coordination_files(roots: tuple[Path, ...], agent: str, now: datetime) -> dict[str, Any]:
     from . import leases
     from .coordination import (
@@ -171,6 +184,7 @@ def build_session_brief(
                 ("handoffs", lambda: _pending_handoffs(manager, context_path, scope, agent)),
             ]
         )
+    collectors.append(("claims", lambda: _pending_claims(context_path, agent)))
     for key, collect in collectors:
         try:
             value = collect()

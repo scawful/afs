@@ -38,6 +38,28 @@ Apply the same default shape:
 afs setup --yes --apply --shell helpers --mcp none --google-workspace skip
 ```
 
+## Start a workspace for project or professional work
+
+Open a folder for the project and run `afs context init --path .`. A Git
+repository is optional. For a new central workspace with per-project scopes,
+pass `--layout-version 2`. If PowerShell cannot find `afs`, use the
+`.venv\Scripts\afs.exe` from the checkout by its full path.
+
+1. Capture a next action with `afs tasks create "Review kickoff notes" --due 2027-01-15`.
+2. Give it an owner with `afs tasks claim <id> --agent NAME`. Review upcoming or
+   overdue work with `afs tasks list --due-by 2027-01-15` and close it with
+   `afs tasks complete <id>`.
+3. Run `afs coord status --agent NAME` to see local messages, handoffs, and open
+   work. Use `afs board accepted` for explicit agreements and `afs work people list`
+   for workspace contacts.
+4. Use `afs work communication preflight` to prepare a draft. Set
+   `AFS_TOOL_PROFILE=work` in your MCP client to expose the corresponding
+   files, tasks, messages, and communication tools. Use your calendar, host
+   scheduler, or an extension for delivered reminders and invitations.
+
+`afs guide work` lists the commands in the CLI. `afs guide extensions` points
+to the adapter contract and the local reflection workflow.
+
 ## Setup Choices
 
 Config scope:

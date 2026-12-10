@@ -357,8 +357,44 @@ def worktrees_report_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def coord_status_command(args: argparse.Namespace) -> int:
+    """Poll pending messages, handoffs, jobs, tasks, approvals, and leases."""
+    from ..coord_status import build_coord_status, render_coord_status
+
+    config = Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+    manager = load_manager(config)
+    project, context, _override, _directory = resolve_context_paths(args, manager)
+    agent = (getattr(args, "agent", None) or "").strip()
+    status = build_coord_status(
+        manager,
+        context,
+        project_path=project,
+        agent_name=agent,
+    )
+    if args.json:
+        print(json.dumps(status, indent=2))
+    else:
+        print(render_coord_status(status))
+    return 0
+
+
 def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     _register_lease(subparsers)
+
+    coord = subparsers.add_parser(
+        "coord",
+        help="Swarm coordination helpers (status poll across mail, jobs, approvals).",
+    )
+    coord_commands = coord.add_subparsers(dest="coord_command")
+    status = coord_commands.add_parser(
+        "status",
+        help="One-shot pending coordination status (messages, handoffs, jobs, tasks, approvals).",
+    )
+    _add_context_args(status)
+    status.add_argument("--agent", default="", help="Agent identity for inbox/handoff filtering.")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=coord_status_command)
+
     inbox = subparsers.add_parser(
         "inbox",
         help="Read or append the scratchpad inbox.md (one line per ask, claim or release).",

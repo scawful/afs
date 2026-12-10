@@ -690,6 +690,11 @@ def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
         f"{event_type}:{op} in attributed local history."
     )
     next_step = "Review the repeated failure before changing automation."
+    if event_type == "mcp_tool":
+        next_step = (
+            "Reproduce the repeated tool failure with a small evaluation. If a workspace-specific "
+            "capability is missing, use afs guide extensions and validate the adapter with afs plugins --json."
+        )
     return {
         "title": f"{label}: {source} {op}",
         "insight": insight,

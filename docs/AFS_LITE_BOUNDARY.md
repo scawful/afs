@@ -11,6 +11,8 @@ extraction.
 | `context.read` / `write` / `list` / `query` / `status` | Preferred file + index tools |
 | `messages.*` | SQLite mail (`hivemind/messages.sqlite3`) |
 | `note.*` / `handoff.*` / `skill.*` | Slim MCP defaults |
+| `handoff.ack` / `approvals.list` / `task.list` | Slim swarm coordination reads/acks |
+| `afs coord status` | CLI one-shot pending poll (not an MCP tool) |
 | `afs doctor` / `afs history reap` | Hygiene and retention |
 | Skill roots | Host loader; AFS supplies roots + task context |
 
@@ -54,8 +56,19 @@ Candidates for an `afs-scawful` / work extension later:
 - Operator command: `afs history reap --dry-run` / `--apply` (also suggested by `afs doctor`)
 - Indexers already exclude `embeddings/`, `*.bak*`, `embedding_index.json`, `.afs/`; `afs index rebuild` after VACUUM remains operator-owned
 
+## Swarm coord (focused stores, not mega-db)
+
+- `.afs/claims.sqlite3` — path/repo leases (`afs claims`)
+- `.afs/work_claims.sqlite3` — atomic job/task claims
+- `.afs/swarm/` — session + doorbell stubs when `AFS_SWARM_PROFILE=1`
+
 ## Explicitly deferred
 
 - Single `.afs/afs.sqlite3` mega-db
 - Deleting live empty embedding JSON blobs (needs owner approval)
 - Hard-removing `fs.*` or layout v1/v2 dual paths
+
+## Windows
+
+- Layout migrate apply uses owner-only DACLs via `icacls` (no pywin32 hard dep).
+- Junctions / reparse points are rejected like symlinks in path safety.

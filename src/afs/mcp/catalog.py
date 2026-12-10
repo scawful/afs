@@ -32,6 +32,9 @@ FROZEN_SLIM_MCP_TOOLS = frozenset(
         "handoff.create",
         "handoff.read",
         "handoff.list",
+        "handoff.ack",
+        "approvals.list",
+        "task.list",
     }
 )
 

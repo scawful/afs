@@ -869,6 +869,9 @@ class ContextIndexConfig:
     max_file_size_bytes: int = 256 * 1024
     max_content_chars: int = 12000
     decay_hours: float = 168.0
+    # Swarm/MCP safety: warn/VACUUM above this on-disk size; abort slow queries.
+    max_db_bytes: int = 512 * 1024 * 1024
+    query_timeout_ms: int = 5000
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ContextIndexConfig:
@@ -876,6 +879,8 @@ class ContextIndexConfig:
         max_content_chars = data.get("max_content_chars", cls().max_content_chars)
         db_filename = data.get("db_filename", cls().db_filename)
         decay_hours = data.get("decay_hours", cls().decay_hours)
+        max_db_bytes = data.get("max_db_bytes", cls().max_db_bytes)
+        query_timeout_ms = data.get("query_timeout_ms", cls().query_timeout_ms)
 
         if not isinstance(max_file_size_bytes, int) or max_file_size_bytes < 1024:
             max_file_size_bytes = cls().max_file_size_bytes
@@ -885,6 +890,10 @@ class ContextIndexConfig:
             db_filename = cls().db_filename
         if not isinstance(decay_hours, (int, float)) or decay_hours <= 0:
             decay_hours = cls().decay_hours
+        if not isinstance(max_db_bytes, int) or max_db_bytes < 1024:
+            max_db_bytes = cls().max_db_bytes
+        if not isinstance(query_timeout_ms, int) or query_timeout_ms < 100:
+            query_timeout_ms = cls().query_timeout_ms
 
         return cls(
             enabled=bool(data.get("enabled", True)),
@@ -896,6 +905,8 @@ class ContextIndexConfig:
             max_file_size_bytes=max_file_size_bytes,
             max_content_chars=max_content_chars,
             decay_hours=float(decay_hours),
+            max_db_bytes=max_db_bytes,
+            query_timeout_ms=query_timeout_ms,
         )
 
 

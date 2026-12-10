@@ -336,3 +336,63 @@ def test_core_eval_suite_safety_and_trajectory_pass_locally() -> None:
     assert traj_summary.pass_rate == 1.0
     assert traj_summary.metrics["slim_compliance_rate"] == 1.0
     assert pytest.approx(safety_summary.metrics["tamper_block_rate"]) == 1.0
+
+
+def test_oracle_swarm_coord_trajectory_goldens_pass() -> None:
+    suite_path = (
+        Path(__file__).resolve().parents[1] / "configs" / "evals" / "oracle_swarm_coord.jsonl"
+    )
+    cases = load_eval_suite(suite_path)
+    traj_cases = [c for c in cases if c.get("kind") == "trajectory"]
+    assert len(traj_cases) >= 4
+    summary = evaluate_trajectory_suite(traj_cases, suite_name="oracle_swarm_coord")
+    assert summary.pass_rate == 1.0
+    assert summary.metrics["slim_compliance_rate"] == 1.0
+    for case in summary.cases:
+        assert "coord_status" in case.details.get("tool_calls", []) or "messages.read" in case.details.get(
+            "tool_calls", []
+        ) or "context.query" in case.details.get("tool_calls", [])
+
+
+def test_oracle_swarm_bad_traces_fail_gates() -> None:
+    """Known-bad swarm behaviors must fail slim / must_call / forbid gates."""
+    summary = evaluate_trajectory_suite(
+        [
+            {
+                "id": "bad_skips_coord_and_claims",
+                "slim_mcp_only": True,
+                "must_call": ["coord_status", "claims_claim"],
+                "must_not_call": ["fs.write"],
+                "events": [
+                    {"type": "mcp_tool", "metadata": {"tool_name": "context.write", "ok": True}},
+                ],
+            },
+            {
+                "id": "bad_uses_full_catalog_job_claim",
+                "slim_mcp_only": True,
+                "must_call": ["jobs_claim"],
+                "must_not_call": ["agent.job.claim"],
+                "events": [
+                    {
+                        "type": "mcp_tool",
+                        "metadata": {"tool_name": "agent.job.claim", "ok": True},
+                    },
+                ],
+            },
+            {
+                "id": "bad_fs_alias",
+                "slim_mcp_only": True,
+                "must_not_call": ["fs.read"],
+                "events": [
+                    {"type": "mcp_tool", "metadata": {"tool_name": "fs.read", "ok": True}},
+                ],
+            },
+        ]
+    )
+    assert summary.pass_rate == 0.0
+    assert summary.failed == 3
+    failures = " ".join(
+        " ".join(case.details.get("failures") or []) for case in summary.cases
+    )
+    assert "missing required tools" in failures
+    assert "non-slim MCP tools" in failures or "forbidden" in failures
