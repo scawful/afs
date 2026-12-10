@@ -37,7 +37,9 @@ The first command previews the plan. The second creates the project config and
 context, then verifies that a short bootstrap can read them. Pass
 `--workspace PATH` to set up a different folder. Add `--json` to an apply
 command for a receipt with the outcome and the failed step if one occurs.
-Shell helpers, integrations, and index rebuilds are opt-in.
+Shell helpers, integrations, and index rebuilds are opt-in. Shell helpers,
+the macOS worker setup, and Google Workspace helper installation also require
+an AFS source checkout.
 
 ### Upgrade an installed workspace
 
@@ -45,6 +47,13 @@ Update AFS using the same installation method you used before. For a wheel:
 
 ```sh
 python -m pip install --upgrade path/to/afs.whl
+afs setup --upgrade --yes --apply
+```
+
+For a rebuilt wheel with the same version, explicitly reinstall the wheel:
+
+```sh
+python -m pip install --force-reinstall path/to/afs.whl
 afs setup --upgrade --yes --apply
 ```
 

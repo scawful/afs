@@ -443,6 +443,11 @@ def setup_command(args: argparse.Namespace) -> int:
         raise ValueError("shell helpers require a POSIX shell; use --shell none in PowerShell")
     if answers["worker"] and sys.platform != "darwin":
         raise ValueError("the setup worker uses a macOS LaunchAgent")
+    checkout_helpers = (
+        answers["shell_mode"] != "none" or answers["worker"] or answers["gws_mode"] == "setup"
+    )
+    if checkout_helpers and not (_repo_root() / "scripts" / "afs").is_file():
+        raise ValueError("shell, worker, and Google Workspace setup helpers require an AFS source checkout")
     plan = build_setup_plan(
         workspace=answers["workspace"],
         context_root=answers["context_root"],
