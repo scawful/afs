@@ -51,7 +51,7 @@ pass `--layout-version 2`. If PowerShell cannot find `afs`, use the
    `afs tasks complete <id>`.
 3. Run `afs coord status --agent NAME` to see local messages, handoffs, and open
    work. Use `afs board accepted` for explicit agreements and `afs work people list`
-   for workspace contacts.
+   for workspace contacts. Use `afs coord status --common` for shared operations in a central v2 context.
 4. Use `afs work communication preflight` to prepare a draft. Set
    `AFS_TOOL_PROFILE=work` in your MCP client to expose the corresponding
    files, tasks, messages, and communication tools. Use your calendar, host

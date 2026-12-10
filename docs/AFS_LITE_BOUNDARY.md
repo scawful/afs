@@ -70,5 +70,7 @@ Candidates for an `afs-scawful` / work extension later:
 
 ## Windows
 
-- Layout migrate apply uses owner-only DACLs via `icacls` (no pywin32 hard dep).
+- PowerShell supports the installed CLI, coordination, and task workflows.
+- Layout audit and plan are available. Preview/apply requires private DACL
+  verification and crash-durable publication on Windows.
 - Junctions / reparse points are rejected like symlinks in path safety.
