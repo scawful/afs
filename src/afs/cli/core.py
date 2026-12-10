@@ -161,10 +161,12 @@ def plugins_command(args: argparse.Namespace) -> int:
         resolve_plugins_config,
     )
 
-    if args.manifest:
+    check = bool(getattr(args, "check", False))
+    manifest_arg = getattr(args, "manifest", None)
+    if manifest_arg:
         from ..extensions import ExtensionManifestError, load_extension_manifest
 
-        manifest_path = Path(args.manifest).expanduser().resolve()
+        manifest_path = Path(manifest_arg).expanduser().resolve()
         if manifest_path.is_dir():
             manifest_path /= "extension.toml"
         try:
@@ -206,8 +208,8 @@ def plugins_command(args: argparse.Namespace) -> int:
     loaded = {}
     if args.load:
         loaded = load_plugins(plugin_names, plugins_config.plugin_dirs)
-    check_failed = args.check and bool(extension_report["errors"])
-    if args.check and args.load:
+    check_failed = check and bool(extension_report["errors"])
+    if check and args.load:
         check_failed = check_failed or any(name not in loaded for name in plugin_names)
 
     if args.json:
@@ -229,7 +231,6 @@ def plugins_command(args: argparse.Namespace) -> int:
                 {
                     "name": entry["name"],
                     "manifest": entry["path"],
-                    "api_version": entry["api_version"],
                     "status": "ok" if entry["enabled"] else "discovered",
                     "warnings": entry["warnings"],
                 }
@@ -275,10 +276,10 @@ def plugins_command(args: argparse.Namespace) -> int:
         for name, warnings in sorted(extension_warnings.items()):
             for warning in warnings:
                 print(f"extension {name}: warning: {warning}")
-    if args.details or args.check:
+    if args.details or check:
         for entry in extension_report["errors"]:
             print(f"extension manifest error: {entry['error']}", file=sys.stderr)
-    if args.check and not check_failed:
+    if check and not check_failed:
         print(f"Extension manifests checked: {len(extension_report['extensions'])}")
 
     if args.load:
