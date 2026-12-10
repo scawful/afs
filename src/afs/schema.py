@@ -584,16 +584,47 @@ class HistoryConfig:
     max_inline_chars: int = 4000
     payload_dir_name: str = "payloads"
     redact_sensitive: bool = True
+    # Keep this many days of uncompressed daily event logs; older days gzip.
+    retention_days: int = 30
+    gzip_older: bool = True
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> HistoryConfig:
+        retention_days = data.get("retention_days", cls().retention_days)
+        if not isinstance(retention_days, int) or retention_days < 1:
+            retention_days = cls().retention_days
         return cls(
             enabled=bool(data.get("enabled", True)),
             include_payloads=bool(data.get("include_payloads", False)),
             max_inline_chars=int(data.get("max_inline_chars", cls().max_inline_chars)),
             payload_dir_name=str(data.get("payload_dir_name", cls().payload_dir_name)),
             redact_sensitive=bool(data.get("redact_sensitive", True)),
+            retention_days=retention_days,
+            gzip_older=bool(data.get("gzip_older", True)),
         )
+
+
+@dataclass
+class ScratchpadConfig:
+    """Scratchpad hygiene defaults for operator reap / doctor suggestions."""
+
+    retention_days: int = 14
+    # Always retain these top-level names under the scratchpad mount.
+    protect: list[str] = field(
+        default_factory=lambda: ["state.md", "deferred.md", "handoffs", "common", "plans"]
+    )
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ScratchpadConfig:
+        retention_days = data.get("retention_days", cls().retention_days)
+        if not isinstance(retention_days, int) or retention_days < 1:
+            retention_days = cls().retention_days
+        protect_raw = data.get("protect")
+        if isinstance(protect_raw, list):
+            protect = [str(item) for item in protect_raw if isinstance(item, str) and item.strip()]
+        else:
+            protect = list(cls().protect)
+        return cls(retention_days=retention_days, protect=protect)
 
 
 @dataclass
@@ -801,6 +832,12 @@ def default_memory_export_routes() -> list[MemoryExportRoute]:
 
 @dataclass
 class CognitiveConfig:
+    """Legacy pre-frontier cognitive telemetry toggles.
+
+    Retained with opt-in ``False`` defaults solely for backwards compatibility
+    with older ``emotions.json`` / ``metacognition.json`` workflows.
+    """
+
     enabled: bool = False
     record_emotions: bool = False
     record_metacognition: bool = False
@@ -822,12 +859,19 @@ class CognitiveConfig:
 class ContextIndexConfig:
     enabled: bool = True
     db_filename: str = "context_index.sqlite3"
+    # Empty indexes still build on the first query. Drifted mounts do not;
+    # callers pass refresh=true or run context.index.rebuild.
     auto_index: bool = True
-    auto_refresh: bool = True
+    auto_refresh: bool = False
     include_content: bool = True
+    # Mutation sync keeps path/hash rows cheap. Full body indexing stays on rebuild.
+    mutation_include_content: bool = False
     max_file_size_bytes: int = 256 * 1024
     max_content_chars: int = 12000
     decay_hours: float = 168.0
+    # Swarm/MCP safety: warn/VACUUM above this on-disk size; abort slow queries.
+    max_db_bytes: int = 512 * 1024 * 1024
+    query_timeout_ms: int = 5000
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ContextIndexConfig:
@@ -835,6 +879,8 @@ class ContextIndexConfig:
         max_content_chars = data.get("max_content_chars", cls().max_content_chars)
         db_filename = data.get("db_filename", cls().db_filename)
         decay_hours = data.get("decay_hours", cls().decay_hours)
+        max_db_bytes = data.get("max_db_bytes", cls().max_db_bytes)
+        query_timeout_ms = data.get("query_timeout_ms", cls().query_timeout_ms)
 
         if not isinstance(max_file_size_bytes, int) or max_file_size_bytes < 1024:
             max_file_size_bytes = cls().max_file_size_bytes
@@ -844,16 +890,23 @@ class ContextIndexConfig:
             db_filename = cls().db_filename
         if not isinstance(decay_hours, (int, float)) or decay_hours <= 0:
             decay_hours = cls().decay_hours
+        if not isinstance(max_db_bytes, int) or max_db_bytes < 1024:
+            max_db_bytes = cls().max_db_bytes
+        if not isinstance(query_timeout_ms, int) or query_timeout_ms < 100:
+            query_timeout_ms = cls().query_timeout_ms
 
         return cls(
             enabled=bool(data.get("enabled", True)),
             db_filename=db_filename.strip(),
             auto_index=bool(data.get("auto_index", True)),
-            auto_refresh=bool(data.get("auto_refresh", True)),
+            auto_refresh=bool(data.get("auto_refresh", False)),
             include_content=bool(data.get("include_content", True)),
+            mutation_include_content=bool(data.get("mutation_include_content", False)),
             max_file_size_bytes=max_file_size_bytes,
             max_content_chars=max_content_chars,
             decay_hours=float(decay_hours),
+            max_db_bytes=max_db_bytes,
+            query_timeout_ms=query_timeout_ms,
         )
 
 
@@ -1247,6 +1300,7 @@ class AFSConfig:
     # Keep newly added fields at the end so existing positional constructors
     # retain their pre-0.3 meaning.
     agents: AgentsConfig = field(default_factory=AgentsConfig)
+    scratchpad: ScratchpadConfig = field(default_factory=ScratchpadConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> AFSConfig:
@@ -1274,6 +1328,7 @@ class AFSConfig:
         hivemind = HivemindConfig.from_dict(data.get("hivemind", {}))
         session_pack_cache = SessionPackCacheConfig.from_dict(data.get("session_pack_cache", {}))
         verification = VerificationConfig.from_dict(data.get("verification", {}))
+        scratchpad = ScratchpadConfig.from_dict(data.get("scratchpad", {}))
         return cls(
             general=general,
             plugins=plugins,
@@ -1293,6 +1348,7 @@ class AFSConfig:
             hivemind=hivemind,
             session_pack_cache=session_pack_cache,
             verification=verification,
+            scratchpad=scratchpad,
         )
 
 

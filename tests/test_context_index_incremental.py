@@ -101,6 +101,40 @@ def test_vacuum_keeps_fts_rowids_aligned(tmp_path: Path) -> None:
     _fts_consistent(index.db_path)
 
 
+def test_maybe_vacuum_and_oversized_guard(tmp_path: Path) -> None:
+    from afs.context_index import OversizedIndexError
+    from afs.schema import ContextIndexConfig
+
+    context_root = tmp_path / "context"
+    scratchpad = context_root / "scratchpad"
+    scratchpad.mkdir(parents=True)
+    (scratchpad / "note.md").write_text("oversized-guard-token", encoding="utf-8")
+    manager = AFSManager(
+        config=AFSConfig(
+            general=GeneralConfig(context_root=context_root),
+            context_index=ContextIndexConfig(max_db_bytes=50_000),
+        )
+    )
+    index = ContextSQLiteIndex(manager, context_root, db_path=tmp_path / "index.sqlite3")
+    for number in range(200):
+        (scratchpad / f"n{number:03d}.md").write_text("x" * 500, encoding="utf-8")
+    index.rebuild(mount_types=[MountType.SCRATCHPAD])
+    for number in range(200):
+        (scratchpad / f"n{number:03d}.md").unlink()
+    index.rebuild(mount_types=[MountType.SCRATCHPAD])
+
+    before = index.db_size_bytes()
+    assert before > 50_000
+    with pytest.raises(OversizedIndexError):
+        index.assert_queryable()
+
+    result = index.maybe_vacuum(force=True)
+    assert result["vacuumed"] is True
+    assert result["bytes_after"] < before
+    _fts_consistent(index.db_path)
+    assert _query_paths(index, "oversized-guard-token") == {"note.md"}
+
+
 def test_legacy_implicit_rowid_schema_is_migrated(tmp_path: Path) -> None:
     db_path = tmp_path / "index.sqlite3"
     context_root = (tmp_path / "context").resolve()

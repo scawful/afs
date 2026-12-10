@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..atomic_io import atomic_write_text
 from ..claude_defaults import default_claude_generation_model
 from ..gemini_defaults import default_gemini_generation_model, default_gemini_subtask_model
 from ..runtime_paths import default_config_root, default_worktrees_root
@@ -187,7 +188,7 @@ class QuotaTracker:
 
     def _write_entries_unlocked(self) -> None:
         data = {key: entry.to_dict() for key, entry in self._entries.items()}
-        self._path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        atomic_write_text(self._path, json.dumps(data, indent=2), mode=0o600)
 
     def _save(self) -> None:
         with file_lock(self._path):

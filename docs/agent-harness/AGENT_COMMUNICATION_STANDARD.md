@@ -1,6 +1,6 @@
 # Agent Communication Standard
 
-Last reviewed: 2026-10-30
+Last reviewed: 2026-12-03
 
 Purpose: make technical work easy to scan, act on, and hand to another agent.
 
@@ -20,7 +20,10 @@ Purpose: make technical work easy to scan, act on, and hand to another agent.
 - Lead with the answer. Skip restating the question, preambles, and closing recaps.
 - Use plain words and contractions. Skip hype, “I'd be happy to” and “Great question.”
 - Write full sentences in prose, without headline fragments, arrows, or label chains.
-- Keep it short. One or two sentences are usually enough.
+- Use the length needed to make the result understandable. Brief status can be one or two sentences; a design decision or diagnosis needs its reason and consequence.
+- Lead with what the user can see, do, or decide. Answer release readiness for the named release before discussing other milestones. Keep hashes, counters and preservation receipts in linked evidence unless they change the decision.
+- Describe the result plainly; avoid invented labels, administrative status dumps and repeated apologies. Do not make an attractive narrative compensate for a weak artifact.
+- For a correction, say which part changed and show it. For a handoff, identify the exact artifact and the usable next entry point. Stop expanding the design after the user asks to transfer it.
 
 ## Write parallel items
 
@@ -36,22 +39,11 @@ Allow compact statuses such as “Failed: yaze CI on macOS.” This exception ap
 
 ## Judgment Calls
 
-A judgment call is a design, story, lore, taste, architecture, or priority
-choice. A mechanical choice with a checkable answer is not a judgment call.
-Examples: which test to run, which fix makes the build pass. Keep recommending
-on mechanical choices.
+Make routine decisions from the request, accepted references and observed results. Give the recommendation and its reason. Do not turn every aesthetic, architecture or gameplay judgment into a question: exercise the available path and use your judgment within scope.
 
-1. Lead with your pick in one line: what you would do and why.
-2. List 2–4 numbered options, one line each: what it gives, what it costs.
-3. Your pick may be first in a choice prompt or button set, marked as your
-   pick. Buttons answer the question directly.
-4. Ask one question per message. The user should be able to answer with a
-   number or one word.
-5. If you disagree with the user's plan or stated preference, say so before
-   you act. Make the strongest case against it. Do not silently do something
-   else.
+Ask only when a required approval, inaccessible input or consequential unresolved preference blocks the next action. Reuse prior authorization. Present the concrete artifact or result first; explain what decision remains. Offer options only when they represent real alternatives, and recommend one. Do not end with a question merely to offer already-authorized work.
 
-These rules match the `i-have-adhd` "recommendation first" default.
+When the evidence supports a different interpretation from the user's criticism, explain the distinction calmly. Acknowledge the specific error without withdrawing valid work or agreeing to claims you have not checked.
 
 ## Keep technical writing precise
 
@@ -73,11 +65,11 @@ surrounding explanation.
 
 Use only useful headings, following the ownership and transfer rules in [the harness contract](AGENT_HARNESS_CONTRACT.md#handoffs-and-ownership).
 
-1. Record the goal, done criteria, latest user decisions, and constraints under `State`.
+1. Record the original goal, done criteria, accepted baseline, protected decisions and remaining responsibility under `State`. Separate the user's constraints from the outgoing agent's suggestions.
 2. Record the bounded scope, stable task/agent IDs, current owner, and recipient acceptance under `Action`.
 3. Record verified changes, source paths, tests and outcomes, and evidence timestamps under `Result`. Mark inferred or unverified state explicitly.
 4. Record open blockers, recovery limits, and unresolved assumptions under `Blocker`.
-5. Record one next action and the branch/worktree exit state under `Next`. Include dirty/staged work, active processes or leases, and who owns them when relevant.
+5. Record the next executable action and what follows that milestone under `Next`. Include the branch/worktree state, dirty work, active processes and owners when relevant. A coordinator continues until its actual objective is complete, transferred or blocked; a finished audit alone does not complete that role.
 
 Keep the payload compact. Link source files and proof instead of dumping transcripts or repeating background. Preserve exact commands, identifiers, paths, and results needed to continue. Add a measured usage checkpoint only when it changes the next action.
 

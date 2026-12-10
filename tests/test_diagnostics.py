@@ -339,6 +339,50 @@ def test_check_context_index_warns_when_stable_mount_changes(tmp_path: Path) -> 
     assert "stale" in result.message
 
 
+def test_check_context_index_warns_and_vacuums_oversized_db(tmp_path: Path) -> None:
+    context_root = tmp_path / "context"
+    config_path = tmp_path / "afs.toml"
+    config_path.write_text(
+        "[profiles]\n"
+        "active_profile = \"default\"\n"
+        "auto_apply = false\n\n"
+        "[plugins]\n"
+        "auto_discover = false\n"
+        "enabled_plugins = []\n\n"
+        f"[general]\ncontext_root = \"{context_root}\"\n\n"
+        "[context_index]\nmax_db_bytes = 50000\n",
+        encoding="utf-8",
+    )
+    config = load_config_model(config_path=config_path, merge_user=False)
+    assert config.context_index.max_db_bytes == 50_000
+    manager = AFSManager(config=config)
+    manager.ensure(context_root=context_root)
+    knowledge_root = manager.resolve_mount_root(context_root, MountType.KNOWLEDGE)
+    (knowledge_root / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    scratchpad_root = manager.resolve_mount_root(context_root, MountType.SCRATCHPAD)
+    for number in range(200):
+        (scratchpad_root / f"n{number:03d}.md").write_text("x" * 500, encoding="utf-8")
+    manager.rebuild_context_index(context_root)
+    for number in range(200):
+        (scratchpad_root / f"n{number:03d}.md").unlink()
+    manager.rebuild_context_index(context_root)
+
+    from afs.context_index import ContextSQLiteIndex
+
+    index = ContextSQLiteIndex(manager, context_root)
+    before = index.db_size_bytes()
+    assert before > 50_000
+
+    result = check_context_index(config_path)
+    assert result.status == "warn"
+    assert "oversized" in result.message.lower() or "bloated" in result.message.lower()
+    assert result.fix_available
+    assert result._fix_fn is not None
+    message = result._fix_fn()
+    assert "Vacuumed" in message
+    assert index.db_size_bytes() < before
+
+
 def test_check_mcp_registration() -> None:
     result = check_mcp_registration()
     assert result.name == "mcp_registration"
