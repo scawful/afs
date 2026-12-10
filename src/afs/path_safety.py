@@ -8,20 +8,48 @@ from collections.abc import Iterator
 from pathlib import Path
 
 
-def lexical_absolute(path: Path) -> Path:
-    """Return an absolute path without following filesystem links."""
+def _normalize_windows_path_text(text: str) -> str:
+    """Strip ``\\\\?\\`` prefixes for lexical checks."""
+    value = text
+    if value.startswith("\\\\?\\UNC\\"):
+        value = "\\\\" + value[8:]
+    elif value.startswith("\\\\?\\"):
+        value = value[4:]
+    return value
 
-    return Path(os.path.abspath(path.expanduser()))
+
+def lexical_absolute(path: Path) -> Path:
+    """Return an absolute path without following filesystem links.
+
+    On Windows, strip ``\\\\?\\`` extended prefixes before ``abspath`` so
+    containment checks compare stable drive paths. Drive-relative forms like
+    ``C:foo`` are expanded via ``abspath``.
+    """
+
+    expanded = path.expanduser()
+    text = os.fspath(expanded)
+    if os.name == "nt":
+        text = _normalize_windows_path_text(text)
+    return Path(os.path.abspath(text))
 
 
 def is_linklike(path_stat: os.stat_result) -> bool:
-    """Return whether an lstat result is a symlink or Windows reparse point."""
+    """Return whether an lstat result is a symlink, junction, or reparse point."""
 
     if stat.S_ISLNK(path_stat.st_mode):
         return True
     attributes = getattr(path_stat, "st_file_attributes", 0)
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     return bool(attributes & reparse_flag)
+
+
+def path_is_linklike(path: Path) -> bool:
+    """True for symlinks, Windows junctions, and other reparse points."""
+
+    try:
+        return is_linklike(path.lstat())
+    except FileNotFoundError:
+        return False
 
 
 def assert_no_linklike_components(

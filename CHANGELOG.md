@@ -6,6 +6,59 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
 
 ### Added
 
+- `afs setup --yes --apply` has portable defaults and supports a JSON apply
+  receipt. `afs setup --upgrade` verifies existing workspace state and
+  extension manifests after an install update. Index rebuilds are opt-in.
+- `afs plugins --manifest` validates a local extension before activation, and
+  `afs plugins --check` provides a failing exit status for configured errors.
+- Linux and Windows run the same installed-wheel workflow through workspace
+  setup, task coordination, extension CLI and source activation, upgrade
+  verification, and MCP queries.
+
+- Five-tool `core` MCP catalog and opt-in `work` tool profile. Task lists now
+  page compact, scope-filtered summaries with owner and due-date filters.
+  `afs tasks create`, `list --due-by`, and `complete` work without MCP.
+- `afs session quota` reports local AFS guardrail usage. `context.query` caps
+  result text and skips implicit indexing and refresh in swarm mode.
+- `afs guide work` and `afs guide extensions` document portable workspace
+  setup and the extension contract. Scoped reflection can suggest an adapter
+  after repeated MCP failures.
+
+- Slim MCP catalog grows by three swarm tools: `handoff.ack`, `approvals.list`,
+  and `task.list` (still frozen in `FROZEN_SLIM_MCP_TOOLS`; CHANGELOG required).
+- `afs coord status [--json] [--agent NAME]`: one-shot pending coordination poll
+  (messages, handoffs, agent-jobs, tasks, approvals, board leases).
+- Path/repo claims: `.afs/claims.sqlite3` with `afs claims claim|list|renew|release`,
+  surfaced in `coord status` / session brief, and overlap warnings in `afs doctor`.
+- Atomic work claims: `.afs/work_claims.sqlite3` gates `afs jobs claim`,
+  `afs tasks claim`, and MCP `task.claim` / `agent.job.claim` (lease + race-safe).
+- Swarm profile (`AFS_SWARM_PROFILE=1` or `active_profile=swarm`): accepted
+  agreements default, `.afs/swarm` session/doorbell stubs via `afs doctor --fix`,
+  and `coord status` session registration fields.
+- Windows: native PowerShell install and task-flow smoke, junction and
+  extended-path checks, and a migration test that verifies apply fails closed.
+- **afs-lite boundary** ([docs/AFS_LITE_BOUNDARY.md](docs/AFS_LITE_BOUNDARY.md)):
+  core agent surface is files, mail, status, handoffs, and skill roots.
+  Training and embeddings CLI/MCP entry points fail closed unless
+  `afs[training]` / `afs[embeddings]` (or provider SDKs) are present or
+  `AFS_ENABLE_TRAINING=1` / `AFS_ENABLE_EMBEDDINGS=1` is set. The repo
+  `./scripts/afs` wrapper enables both by default.
+- History / scratchpad retention defaults (`history.retention_days=30`,
+  `scratchpad.retention_days=14`) with `afs history reap --dry-run|--apply`
+  and an `afs doctor` dry-run suggestion. Daily event logs still gzip via
+  `afs events archive`; indexers continue to exclude `embeddings/` and `*.bak*`.
+- Frozen slim MCP catalog (`afs.mcp.catalog.FROZEN_SLIM_MCP_TOOLS`) guarded in
+  CI; builtin tool schemas live in `afs.mcp.builtin_tools`.
+
+### Changed
+
+- Soft-deprecate MCP `fs.*` aliases (removal scheduled for 0.3) and mark
+  legacy `afs.search` / `afs.codebase.*` as prefer-`context.query` surfaces.
+- Removed unreachable packages: benchmark(s), evaluation, quality, deployment,
+  comparison, pretraining, moe, registry, notifications (health retained).
+
+### Added (earlier)
+
 - Compact, read-only session startup with native skill roots and optional full
   prompt scaffolding. Task constraints, schemas, and approval guidance remain.
 - SHA-256 conditional text writes shared by CLI and MCP, plus single-file SSH

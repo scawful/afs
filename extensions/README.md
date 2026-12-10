@@ -14,6 +14,33 @@ extensions/
     knowledge/
 ```
 
+## Run the bundled example
+
+`example_work` registers a read-only task source with one fixture. From the
+checkout root, point AFS at the extension directory and opt in.
+
+```bash
+export AFS_EXTENSION_DIRS="$PWD/extensions"
+export AFS_ENABLED_EXTENSIONS=example_work
+afs plugins --manifest extensions/example_work --json
+afs plugins --check --json
+afs sources list --json
+afs sources status --path . --json
+```
+
+In PowerShell use `$env:AFS_EXTENSION_DIRS = Join-Path $PWD 'extensions'` and
+`$env:AFS_ENABLED_EXTENSIONS = 'example_work'`. In a disposable v1 context,
+preview records with `afs sources sync --provider example_work_tasks --path . --json`.
+Use `--apply` to write them to that context. V2 supports listing and status
+for sources; scoped source ingestion is pending.
+
+Copy the example to a separate extension directory, give it unique extension,
+provider, and Python module names, and replace the fixture with a narrowly
+scoped read. Use the same API for calendar, CRM, ticket, or document adapters.
+Add one representative workflow to the eval suite and measure task success,
+tool calls, output size, and elapsed time before and after enabling the
+extension. Use `afs guide extensions` to find the workflow from any install.
+
 ## Manifest Schema
 
 ```toml
@@ -49,7 +76,7 @@ extension_dirs = ["./extensions"]
 ```
 
 - Environment overrides:
-- `AFS_EXTENSION_DIRS` (`:` separated)
+- `AFS_EXTENSION_DIRS` (OS path separator, semicolon on Windows and colon on POSIX)
 - `AFS_ENABLED_EXTENSIONS` (comma/space separated)
 
 ## MCP Tool Extension Point
@@ -81,6 +108,13 @@ Catalog behavior is fail-closed:
   value rejects the affected manifest or MCP surface rather than exposing it.
 
 ## Validation
+
+Run `afs plugins --manifest <extension-directory> --json` to check a local
+manifest before enabling it. Run `afs plugins --check --json` once it is
+configured. The latter returns a nonzero exit status for validation errors and
+enabled names that cannot be found. To exercise the implementation, call the
+extension's CLI command, source preview, or MCP tool in a fresh AFS process.
+CLI modules declared via `cli_modules` expose `register_parsers(subparsers)`.
 
 Manifests are validated at load time. `api_version` is optional and defaults
 to `1` (the only supported version); declaring an unsupported version is a

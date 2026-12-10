@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,16 @@ class Task:
     created_at: str = ""
     updated_at: str = ""
 
+    @property
+    def due(self) -> str:
+        value = self.context.get("due")
+        if not isinstance(value, str):
+            return ""
+        try:
+            return date.fromisoformat(value).isoformat()
+        except ValueError:
+            return ""
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -65,7 +75,7 @@ class Task:
             assigned_to=str(data.get("assigned_to", "")),
             created_by=str(data.get("created_by", "")),
             priority=int(data.get("priority", 5)),
-            context=data.get("context") or {},
+            context=data["context"] if isinstance(data.get("context"), dict) else {},
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
         )
@@ -74,12 +84,13 @@ class Task:
 class TaskQueue:
     """File-based task queue using the items mount directory."""
 
-    def __init__(self, context_path: Path) -> None:
+    def __init__(self, context_path: Path, *, scope_id: str | None = None) -> None:
         assert_mount_allowed(MountType.ITEMS, operation="access")
         self._context_path = context_path.expanduser().resolve()
         self._harden_paths = (
             detect_layout_version(self._context_path) == LAYOUT_VERSION
         )
+        self._scope_id = scope_id if self._harden_paths else None
         self._root = resolve_mount_root(self._context_path, MountType.ITEMS)
         self._safe_path(self._root)
 
@@ -125,21 +136,32 @@ class TaskQueue:
         created_by: str = "",
         priority: int = 5,
         context: dict[str, Any] | None = None,
+        due: date | None = None,
     ) -> Task:
+        if not title.strip():
+            raise ValueError("task title is required")
         task_id = uuid.uuid4().hex[:12]
         now = self._now_iso()
+        details = dict(context or {})
+        if self._scope_id is not None:
+            details["scope_id"] = self._scope_id
+        if due is not None:
+            details["due"] = due.isoformat()
         task = Task(
             id=task_id,
             title=title,
             status="pending",
             created_by=created_by,
             priority=priority,
-            context=context or {},
+            context=details,
             created_at=now,
             updated_at=now,
         )
         self._write(task)
         return task
+
+    def _contains(self, task: Task) -> bool:
+        return self._scope_id is None or task.context.get("scope_id", "common") == self._scope_id
 
     def get(self, task_id: str) -> Task | None:
         path = self._task_path(task_id)
@@ -149,13 +171,19 @@ class TaskQueue:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             task = Task.from_dict(data)
-            if _validate_task_id(task.id) != _validate_task_id(task_id):
+            if not self._contains(task) or _validate_task_id(task.id) != _validate_task_id(task_id):
                 return None
             return task
         except (json.JSONDecodeError, OSError, ValueError):
             return None
 
-    def list(self, *, status: str | None = None) -> list[Task]:
+    def list(
+        self,
+        *,
+        status: str | None = None,
+        due_by: date | None = None,
+        assigned_to: str | None = None,
+    ) -> list[Task]:
         tasks: list[Task] = []
         self._safe_path(self._root)
         if not self._root.exists():
@@ -171,10 +199,19 @@ class TaskQueue:
                     continue
             except (json.JSONDecodeError, OSError, ValueError):
                 continue
-            if status and task.status != status:
+            if not self._contains(task) or (status and task.status != status):
+                continue
+            if assigned_to is not None and task.assigned_to != assigned_to:
+                continue
+            if due_by is not None and (
+                not task.due or task.due > due_by.isoformat() or task.status in {"done", "failed"}
+            ):
                 continue
             tasks.append(task)
-        tasks.sort(key=lambda t: (t.priority, t.created_at))
+        if due_by is not None:
+            tasks.sort(key=lambda t: (t.due, t.priority, t.created_at))
+        else:
+            tasks.sort(key=lambda t: (t.priority, t.created_at))
         return tasks
 
     @contextmanager

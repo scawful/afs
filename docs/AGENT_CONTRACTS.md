@@ -155,6 +155,45 @@ remain callable under the existing agent restrictions; core compatibility tools
 retain their existing behavior. Audit extensions before upgrading because
 previously hidden extension tools may now be denied.
 
+## Harness overhead and extension improvements
+
+Start with the five context tools (`AFS_MCP_TOOL_CATALOG=core`) when the host
+provides native skills and orchestration. Use the slim catalog for swarm
+coordination or the `work` tool profile for professional work. Use a short
+bootstrap once, retrieve specific evidence by path, and only load long
+bodies when needed. `afs session quota` reports calls and recorded cost from
+local AFS guardrails. Host subscription and provider account balances live
+with the host. The search character budget and session pack token estimate
+help bound the input sent to those hosts.
+
+- Anthropic removed per-sprint planning and grading for a newer Claude
+  model while keeping structured handoffs and a final evaluation. Treat
+  extra agents and repeated coaching as changes to test on the current
+  model. Its November memory study also distinguishes raw history,
+  working notes, and consolidated memory.
+  [Anthropic, Harness design for long-running apps](https://www.anthropic.com/research/harness-design-long-running-apps),
+  [Anthropic, The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory)
+- Microsoft Copilot Studio hands large result sets to the agent as files.
+  Microsoft Research's HarnessFlow evaluates candidate harness changes under
+  a fixed trial budget. Keep AFS documents and receipts addressable by path
+  and use a small matched eval before changing the catalog.
+  [Copilot Studio harness](https://techcommunity.microsoft.com/t5/s/gxcuf89792/attachments/gxcuf89792/copilot-studio-blog/61/1/MSFT%20harness%20in%20MCS%20Quality%20November%202026.pdf),
+  [Microsoft Research, HarnessFlow](https://www.microsoft.com/en-us/research/publication/harnessflow-mcts-guided-harness-optimization-for-llm-agents/)
+- OpenAI defers integrations, caps tool output, and preserves prompt prefixes
+  for caching. Prefer stable catalogs and bounded results, then let the host
+  load a specialized tool when the task calls for it.
+  [OpenAI, Frontier intelligence and efficiency](https://openai.com/index/gpt-5-6-frontier-intelligence-efficiency/)
+
+For repeated friction, scoped `afs insights reflect --limit 50` can produce a
+deduplicated candidate backed by local history without a model call. The
+[reflection agent](INSIGHTS.md) provides an opt-in scheduled version. Review the
+candidate alongside a reproduction, then use `afs guide extensions` when the gap
+is workspace-specific. Each adapter uses the open `extension.toml` contract
+for CLI modules, MCP tools, [context sources](CONTEXT_SOURCES.md), and
+[research providers](INSIGHTS.md). Use the existing content-bound approval
+API for external writes. Compare the same representative tasks with and without
+the adapter and record task success, tool calls, tokens, and elapsed time.
+
 ## Evidence and remaining evaluation
 
 Provider guidance supports reducing generic coaching while retaining concrete

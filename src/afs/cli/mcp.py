@@ -24,10 +24,10 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     serve_parser.add_argument("--config", help="Config path.")
     serve_parser.add_argument(
         "--tool-catalog",
-        choices=("slim", "full"),
+        choices=("core", "slim", "full"),
         help=(
-            "Tool catalog exposed by tools/list. Defaults to slim; use full for "
-            "legacy/debug clients that need every registered tool."
+            "Advertise five context tools (core), coordination tools (slim, default), "
+            "or all registered tools (full)."
         ),
     )
     serve_parser.set_defaults(func=mcp_serve_command)

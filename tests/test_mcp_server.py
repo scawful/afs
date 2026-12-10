@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -20,6 +19,7 @@ from afs.context_layout import scaffold_v2
 from afs.extensions import load_extension_manifest
 from afs.history import append_history_event, log_event
 from afs.manager import AFSManager
+from afs.mcp.catalog import FROZEN_SLIM_MCP_TOOLS
 from afs.mcp.registry import MCPToolDefinition, MCPToolRegistry
 from afs.mcp_server import (
     DEFAULT_MCP_TOOL_CATALOG,
@@ -264,20 +264,6 @@ COMPATIBILITY_FILE_TOOL_ALIASES = {
     "fs.list",
 }
 
-PLAIN_SCOPED_TOOLS = {
-    "context.search",
-    "messages.send",
-    "messages.read",
-    "messages.ack",
-    "note.create",
-    "note.read",
-    "note.list",
-    "handoff.create",
-    "handoff.read",
-    "handoff.list",
-}
-
-
 def test_tools_list_defaults_to_slim_catalog(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AFS_ALLOWED_TOOLS", raising=False)
     monkeypatch.delenv("AFS_TOOL_PROFILE", raising=False)
@@ -288,14 +274,30 @@ def test_tools_list_defaults_to_slim_catalog(tmp_path: Path, monkeypatch) -> Non
     assert response is not None
     tools = response["result"]["tools"]
     names = {tool["name"] for tool in tools}
-    assert names == DEFAULT_MCP_TOOL_CATALOG | {
-        "skill.match",
-        "skill.read",
-        *PLAIN_SCOPED_TOOLS,
-    }
+    assert names == FROZEN_SLIM_MCP_TOOLS
     assert "context.repair" not in names
     assert "agent.spawn" not in names
+    assert "context.search" not in names
     assert not COMPATIBILITY_FILE_TOOL_ALIASES.intersection(names)
+
+
+def test_tools_list_core_catalog(tmp_path: Path, monkeypatch) -> None:
+    for key in ("AFS_ALLOWED_TOOLS", "AFS_TOOL_PROFILE", MCP_TOOL_NAME_STYLE_ENV):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(MCP_TOOL_CATALOG_ENV, "core")
+    manager = _make_manager(tmp_path)
+    registry = build_mcp_registry(manager)
+    registry.add_tool(MCPToolDefinition(
+        name="example.hidden", description="An extension tool for slim discovery",
+        input_schema={}, handler=lambda *_: {}, source="example", catalog="slim",
+    ))
+    response = _handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, manager, registry=registry
+    )
+    assert response is not None
+    assert {tool["name"] for tool in response["result"]["tools"]} == DEFAULT_MCP_TOOL_CATALOG
+    with pytest.raises(PermissionError, match="hidden extension tool"):
+        registry.call("example.hidden", {}, manager)
 
 
 def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
@@ -324,18 +326,20 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
         "context_read",
         "context_list",
         "context_write",
-        "context_search",
-        "skill_match",
-        "skill_read",
         "messages_send",
         "messages_read",
         "messages_ack",
         "note_create",
         "note_read",
         "note_list",
+        "skill_match",
+        "skill_read",
         "handoff_create",
         "handoff_read",
         "handoff_list",
+        "handoff_ack",
+        "approvals_list",
+        "task_list",
     }
     assert all(re.fullmatch(r"^[a-zA-Z0-9_-]{1,64}$", name) for name in names)
 
@@ -345,8 +349,8 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "skill_match",
-                "arguments": {"prompt": "write an implementation plan"},
+                "name": "context_status",
+                "arguments": {},
             },
         },
         manager,
@@ -355,7 +359,7 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
     assert call_response is not None
     assert "result" in call_response
     content = call_response["result"]["content"][0]
-    assert "implementation-planning" in content["text"]
+    assert "context_path" in content["text"]
 
 
 def test_hidden_extension_cannot_steal_core_safe_alias(
@@ -370,7 +374,7 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
     registry = build_mcp_registry(manager)
     registry.add_tool(
         MCPToolDefinition(
-            name="skill_match",
+            name="messages_send",
             description="Collision probe.",
             input_schema={"type": "object"},
             handler=lambda _arguments, _manager: {"extension_called": True},
@@ -385,8 +389,8 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
         registry=registry,
     )
     names = {tool["name"] for tool in listed["result"]["tools"]}
-    assert "skill_match" in names
-    assert "skill_match_2" not in names
+    assert "messages_send" in names
+    assert "messages_send_2" not in names
 
     called = _handle_request(
         {
@@ -394,15 +398,15 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "skill_match",
-                "arguments": {"prompt": "write an implementation plan"},
+                "name": "messages_send",
+                "arguments": {"from": "codex", "text": "alias stays on core"},
             },
         },
         manager,
         registry=registry,
     )
-    assert "implementation-planning" in called["result"]["content"][0]["text"]
     assert "extension_called" not in called["result"]["content"][0]["text"]
+    assert "codex" in called["result"]["content"][0]["text"]
 
     monkeypatch.setenv(MCP_TOOL_CATALOG_ENV, "full")
     full = _handle_request(
@@ -411,7 +415,7 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
         registry=registry,
     )
     full_names = {tool["name"] for tool in full["result"]["tools"]}
-    assert {"skill_match", "skill_match_2"}.issubset(full_names)
+    assert {"messages_send", "messages_send_2"}.issubset(full_names)
 
 
 def test_tools_list_can_expose_full_catalog(tmp_path: Path, monkeypatch) -> None:
@@ -1432,6 +1436,7 @@ def test_context_query_tool_auto_indexes(tmp_path: Path) -> None:
                     "mount_types": ["scratchpad"],
                     "query": "Gemini-compatible",
                     "limit": 10,
+                    "auto_index": True,
                 },
             },
         },
@@ -1442,6 +1447,151 @@ def test_context_query_tool_auto_indexes(tmp_path: Path) -> None:
     assert structured["count"] >= 1
     assert any(entry["relative_path"] == "gemini_notes.md" for entry in structured["entries"])
     assert "index_rebuild" in structured
+
+
+def test_context_query_swarm_defaults_auto_index_off(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AFS_SWARM_PROFILE", "1")
+    manager = _make_manager(tmp_path)
+    context_root = manager.config.general.context_root
+    (context_root / "scratchpad" / "swarm.md").write_text("swarm marker", encoding="utf-8")
+
+    query_response = _handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "context.query",
+                "arguments": {
+                    "context_path": str(context_root),
+                    "mount_types": ["scratchpad"],
+                    "query": "swarm marker",
+                    "limit": 10,
+                },
+            },
+        },
+        manager,
+    )
+    assert query_response is not None
+    structured = query_response["result"]["structuredContent"]
+    assert structured["count"] == 0
+    assert "index_rebuild" not in structured
+
+
+def test_context_query_caps_combined_result_content(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    context_root = manager.config.general.context_root
+    for filename in ("one.md", "two.md"):
+        (context_root / "scratchpad" / filename).write_text("budget " * 100, encoding="utf-8")
+    payload = mcp_server_module._tool_context_query({
+        "context_path": str(context_root), "mount_types": ["scratchpad"],
+        "query": "budget", "auto_index": True, "include_content": True,
+        "content_budget_chars": 13,
+    }, manager)
+    assert payload["count"] == 2
+    assert payload["content_truncated"] is True
+    assert sum(
+        len(row.get("content") or "") + len(row.get("content_excerpt") or "")
+        for row in payload["entries"]
+    ) == 13
+
+
+def test_task_list_is_scoped_and_paged(tmp_path: Path) -> None:
+    manager, context_root, alpha, beta, _alpha_id, _beta_id = _make_v2_manager(tmp_path)
+    for project, title in ((alpha, "Alpha one"), (alpha, "Alpha two"), (beta, "Beta only")):
+        mcp_server_module._tool_task_create({
+            "context_path": str(context_root), "project_path": str(project),
+            "title": title, "due": "2027-01-15", "context": {"body": "large body"},
+        }, manager)
+    arguments = {
+        "context_path": str(context_root), "project_path": str(alpha),
+        "limit": 1, "due_by": "2027-01-15",
+    }
+    page = mcp_server_module._tool_task_list(arguments, manager)
+    assert page["total"] == 2
+    assert page["next_offset"] == 1
+    assert page["tasks"][0]["title"] == "Alpha one"
+    assert "context" not in page["tasks"][0]
+    second = mcp_server_module._tool_task_list({
+        **arguments, "offset": page["next_offset"], "include_context": True,
+    }, manager)
+    assert second["tasks"][0]["title"] == "Alpha two"
+    assert second["tasks"][0]["context"]["body"] == "large body"
+    assert second["next_offset"] is None
+
+
+def test_context_query_returns_hint_for_oversized_index(tmp_path: Path) -> None:
+    from afs.context_index import ContextSQLiteIndex
+    from afs.schema import ContextIndexConfig
+
+    context_root = tmp_path / "context"
+    context_root.mkdir()
+    (context_root / "scratchpad").mkdir()
+    (context_root / "scratchpad" / "note.md").write_text("token", encoding="utf-8")
+    manager = AFSManager(
+        config=AFSConfig(
+            general=GeneralConfig(context_root=context_root, mcp_allowed_roots=[tmp_path]),
+            context_index=ContextIndexConfig(max_db_bytes=50_000),
+        )
+    )
+    index = ContextSQLiteIndex(manager, context_root)
+    for number in range(200):
+        (context_root / "scratchpad" / f"n{number:03d}.md").write_text(
+            "x" * 500, encoding="utf-8"
+        )
+    index.rebuild(mount_types=[MountType.SCRATCHPAD])
+    for number in range(200):
+        (context_root / "scratchpad" / f"n{number:03d}.md").unlink()
+    index.rebuild(mount_types=[MountType.SCRATCHPAD])
+
+    query_response = _handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "context.query",
+                "arguments": {
+                    "context_path": str(context_root),
+                    "mount_types": ["scratchpad"],
+                    "query": "token",
+                    "limit": 10,
+                },
+            },
+        },
+        manager,
+    )
+    assert query_response is not None
+    structured = query_response["result"]["structuredContent"]
+    assert structured["count"] == 0
+    assert "oversized" in str(structured.get("error", "")).lower()
+    assert structured.get("hint") == "afs doctor --fix"
+
+
+def test_repeated_query_failure_feeds_scope_local_reflection(tmp_path: Path, monkeypatch) -> None:
+    from afs.context_index import OversizedIndexError
+    from afs.insights import InsightStore, reflect_evidence
+
+    manager, context_root, alpha, beta, alpha_id, beta_id = _make_v2_manager(tmp_path)
+
+    def oversized(*args, **kwargs):
+        raise OversizedIndexError("fixture exceeds index size guard")
+
+    monkeypatch.setattr(ContextSQLiteIndex, "assert_queryable", oversized)
+    registry = build_mcp_registry(manager)
+    for project in (alpha, alpha, beta):
+        result = registry.call(
+            "context.query", {"context_path": str(context_root), "project_path": str(project)}, manager
+        )
+        assert result["error"] == "fixture exceeds index size guard"
+
+    alpha_store = InsightStore(context_root, scope_id=f"project:{alpha_id}", requester_path=alpha)
+    beta_store = InsightStore(context_root, scope_id=f"project:{beta_id}", requester_path=beta)
+    candidate = reflect_evidence(alpha_store.build_evidence_packet())
+    assert candidate is not None
+    assert "context.query" in candidate["title"]
+    assert "afs guide extensions" in candidate["next_step"]
+    assert reflect_evidence(beta_store.build_evidence_packet()) is None
 
 
 def test_v2_context_query_filters_scope_before_ranking(tmp_path: Path) -> None:
@@ -1501,6 +1651,7 @@ def test_v2_context_query_filters_scope_before_ranking(tmp_path: Path) -> None:
             "mount_types": ["scratchpad"],
             "query": "scope-token",
             "all_projects": True,
+            "refresh": True,
             "limit": 10,
         },
     )
@@ -1534,8 +1685,8 @@ def test_v2_context_query_auto_index_does_not_traverse_or_replace_beta(
     statements: list[str] = []
     original_open = ContextSQLiteIndex._open_connection
 
-    def traced_open(current: ContextSQLiteIndex):
-        connection = original_open(current)
+    def traced_open(current: ContextSQLiteIndex, *args, **kwargs):
+        connection = original_open(current, *args, **kwargs)
         connection.set_trace_callback(statements.append)
         return connection
 
@@ -1558,6 +1709,7 @@ def test_v2_context_query_auto_index_does_not_traverse_or_replace_beta(
             "mount_types": ["knowledge"],
             "query": "scoped-auto-index",
             "limit": 10,
+            "auto_index": True,
         },
     )
     payload = response["result"]["structuredContent"]
@@ -1971,12 +2123,16 @@ def test_v2_legacy_hivemind_reap_requires_literal_all_projects(
         )
         assert "result" in response
 
-    queue_root = manager.resolve_mount_root(context_root, MountType.HIVEMIND)
-    message_files = sorted(queue_root.glob("*/*.json"))
-    assert len(message_files) == 2
-    old_timestamp = time.time() - (2 * 3600)
-    for path in message_files:
-        os.utime(path, (old_timestamp, old_timestamp))
+    from afs.hivemind import HivemindBus
+
+    bus = HivemindBus(context_root, config=manager.config)
+    message_ids = [message.id for message in bus.read(limit=0)]
+    assert len(message_ids) == 2
+    old_timestamp = (
+        datetime.now(timezone.utc) - timedelta(hours=2)
+    ).isoformat()
+    for message_id in message_ids:
+        bus._store().update_fields(message_id, timestamp=old_timestamp)
 
     base_arguments: dict[str, object] = {
         "context_path": str(context_root),
@@ -1991,7 +2147,7 @@ def test_v2_legacy_hivemind_reap_requires_literal_all_projects(
         refused = _call_tool(manager, "hivemind.reap", arguments)
         assert "error" in refused
         assert "all_projects=true" in refused["error"]["message"]
-        assert all(path.exists() for path in message_files)
+        assert len(bus.read(limit=0)) == 2
 
     applied = _call_tool(
         manager,
@@ -1999,7 +2155,7 @@ def test_v2_legacy_hivemind_reap_requires_literal_all_projects(
         {**base_arguments, "all_projects": True},
     )["result"]["structuredContent"]
     assert applied["removed_count"] == 2
-    assert not any(path.exists() for path in message_files)
+    assert bus.read(limit=0) == []
 
     schema = build_mcp_registry(manager).tools["hivemind.reap"].input_schema
     assert schema["properties"]["all_projects"]["type"] == "boolean"
@@ -2022,10 +2178,14 @@ def test_v1_legacy_hivemind_reap_keeps_omitted_gate_compatibility(
         },
     )
     assert "result" in sent
-    queue_root = manager.resolve_mount_root(context_root, MountType.HIVEMIND)
-    message_file = next(queue_root.glob("*/*.json"))
-    old_timestamp = time.time() - (2 * 3600)
-    os.utime(message_file, (old_timestamp, old_timestamp))
+    from afs.hivemind import HivemindBus
+
+    bus = HivemindBus(context_root, config=manager.config)
+    message = bus.read(limit=0)[0]
+    bus._store().update_fields(
+        message.id,
+        timestamp=(datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+    )
 
     applied = _call_tool(
         manager,
@@ -2038,7 +2198,7 @@ def test_v1_legacy_hivemind_reap_keeps_omitted_gate_compatibility(
     )["result"]["structuredContent"]
 
     assert applied["removed_count"] == 1
-    assert not message_file.exists()
+    assert bus.read(limit=0) == []
 
 
 def test_v2_note_and_handoff_tools_create_readable_scoped_artifacts(tmp_path: Path) -> None:
@@ -2274,6 +2434,7 @@ def test_context_query_tool_resolves_parent_context_from_nested_path(
                     "mount_types": ["scratchpad"],
                     "query": "route marker",
                     "limit": 10,
+                    "auto_index": True,
                 },
             },
         },
@@ -2535,6 +2696,7 @@ def test_context_query_indexes_symlink_mount_content(tmp_path: Path) -> None:
                     "mount_types": ["knowledge"],
                     "query": "mounted docs",
                     "limit": 10,
+                    "auto_index": True,
                 },
             },
         },
@@ -2547,6 +2709,8 @@ def test_context_query_indexes_symlink_mount_content(tmp_path: Path) -> None:
 
 def test_context_write_keeps_context_query_fresh_without_rebuild(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
+    # Content FTS on mutation is opt-in; default sync is path/hash only.
+    manager.config.context_index.mutation_include_content = True
     context_root = manager.config.general.context_root
     target = context_root / "scratchpad" / "state.md"
     target.write_text("initial context", encoding="utf-8")
@@ -2607,6 +2771,44 @@ def test_context_write_keeps_context_query_fresh_without_rebuild(tmp_path: Path)
     structured = query_response["result"]["structuredContent"]
     assert any(entry["relative_path"] == "state.md" for entry in structured["entries"])
     assert "index_rebuild" not in structured
+
+
+def test_context_write_default_syncs_path_without_body(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    context_root = manager.config.general.context_root
+    target = context_root / "scratchpad" / "path-only.md"
+    _call_tool(
+        manager,
+        "context.write",
+        {"path": str(target), "content": "body should stay out of default mutation sync"},
+        request_id=80,
+    )
+    structured = _call_tool(
+        manager,
+        "context.query",
+        {
+            "context_path": str(context_root),
+            "mount_types": ["scratchpad"],
+            "query": "path-only",
+            "auto_index": False,
+            "auto_refresh": False,
+        },
+        request_id=81,
+    )["result"]["structuredContent"]
+    assert any(entry["relative_path"] == "path-only.md" for entry in structured["entries"])
+    missing = _call_tool(
+        manager,
+        "context.query",
+        {
+            "context_path": str(context_root),
+            "mount_types": ["scratchpad"],
+            "query": "body should stay out",
+            "auto_index": False,
+            "auto_refresh": False,
+        },
+        request_id=82,
+    )["result"]["structuredContent"]
+    assert missing["count"] == 0
 
 
 def test_context_write_reports_best_effort_index_sync_failure(
@@ -2829,7 +3031,7 @@ def test_context_move_updates_context_index(tmp_path: Path) -> None:
                 "arguments": {
                     "context_path": str(context_root),
                     "mount_types": ["scratchpad"],
-                    "query": "moved content marker",
+                    "query": "after.md",
                     "auto_index": False,
                 },
             },
@@ -2895,7 +3097,7 @@ def test_context_move_directory_updates_nested_context_index_entries(tmp_path: P
                 "arguments": {
                     "context_path": str(context_root),
                     "mount_types": ["scratchpad"],
-                    "query": "moved directory marker",
+                    "query": "after/guide.md",
                     "auto_index": False,
                 },
             },
@@ -2945,6 +3147,7 @@ def test_context_query_auto_refreshes_after_external_write(tmp_path: Path) -> No
                     "mount_types": ["scratchpad"],
                     "query": "external edit",
                     "auto_index": True,
+                    "auto_refresh": True,
                 },
             },
         },
@@ -2954,6 +3157,32 @@ def test_context_query_auto_refreshes_after_external_write(tmp_path: Path) -> No
     structured = query_response["result"]["structuredContent"]
     assert any(entry["relative_path"] == "external.md" for entry in structured["entries"])
     assert "index_rebuild" in structured
+
+
+def test_context_query_skips_auto_refresh_by_default(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    context_root = manager.config.general.context_root
+    target = context_root / "scratchpad" / "external.md"
+    target.write_text("before external edit", encoding="utf-8")
+    _call_tool(
+        manager,
+        "context.index.rebuild",
+        {"context_path": str(context_root), "mount_types": ["scratchpad"]},
+        request_id=90,
+    )
+    target.write_text("after external edit", encoding="utf-8")
+    structured = _call_tool(
+        manager,
+        "context.query",
+        {
+            "context_path": str(context_root),
+            "mount_types": ["scratchpad"],
+            "query": "after external edit",
+        },
+        request_id=91,
+    )["result"]["structuredContent"]
+    assert "index_rebuild" not in structured
+    assert structured["count"] == 0
 
 
 def test_context_query_auto_refreshes_after_external_rename(tmp_path: Path) -> None:
@@ -2994,6 +3223,7 @@ def test_context_query_auto_refreshes_after_external_rename(tmp_path: Path) -> N
                     "mount_types": ["scratchpad"],
                     "query": "rename freshness marker",
                     "auto_index": True,
+                    "auto_refresh": True,
                 },
             },
         },
@@ -3022,6 +3252,7 @@ def test_context_query_history_self_writes_do_not_retrigger_rebuild(
         "mount_types": ["scratchpad", "history"],
         "query": "self-write marker",
         "auto_index": True,
+        "auto_refresh": True,
     }
 
     def query(request_id: int) -> dict[str, Any]:
@@ -4044,6 +4275,7 @@ def test_prompts_get_query_search_supports_context_path_and_auto_refresh(
                     "context_path": str(context_root),
                     "query": "prompt rename marker",
                     "mount_types": "scratchpad",
+                    "auto_refresh": "true",
                 },
             },
         },
@@ -4823,7 +5055,7 @@ def test_hivemind_task_and_agent_logs_tools_use_context_path(tmp_path: Path) -> 
     assert send_response is not None
     send_payload = send_response["result"]["structuredContent"]
     assert send_payload["from"] == "agent-a"
-    assert list((context_path / "bus").glob("agent-a/*.json"))
+    assert (context_path / "bus" / "messages.sqlite3").is_file()
 
     read_response = _handle_request(
         {

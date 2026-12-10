@@ -26,17 +26,65 @@ should live, whether shell helpers should be installed, and whether optional
 MCP, Antigravity, or optional Google Workspace public API helpers should be configured. It prints the plan before
 writing anything.
 
-For a noninteractive preview:
+From a workspace folder on Linux, macOS, or Windows:
 
-```bash
-afs setup --yes --dry-run --shell helpers --mcp none --google-workspace skip
+```sh
+afs setup --yes --json
+afs setup --yes --apply
 ```
 
-Apply the same default shape:
+The first command previews the plan. The second creates the project config and
+context, then verifies that a short bootstrap can read them. Pass
+`--workspace PATH` to set up a different folder. Add `--json` to an apply
+command for a receipt with the outcome and the failed step if one occurs.
+Shell helpers, integrations, and index rebuilds are opt-in. Shell helpers,
+the macOS worker setup, and Google Workspace helper installation also require
+an AFS source checkout.
 
-```bash
-afs setup --yes --apply --shell helpers --mcp none --google-workspace skip
+### Upgrade an installed workspace
+
+Update AFS using the same installation method you used before. For a wheel:
+
+```sh
+python -m pip install --upgrade path/to/afs.whl
+afs setup --upgrade --yes --apply
 ```
+
+For a rebuilt wheel with the same version, explicitly reinstall the wheel:
+
+```sh
+python -m pip install --force-reinstall path/to/afs.whl
+afs setup --upgrade --yes --apply
+```
+
+Upgrade verification preserves the existing config and workspace.
+It checks short bootstrap and enabled extension manifests. Use `--config PATH`
+or `--config-scope user` for a custom or user config. Add `--rebuild-index`
+when you want to refresh search immediately. Restart running MCP clients to load
+the updated server. `scripts/afs-upgrade-agent-setup` also syncs native
+harness files from a source checkout when requested.
+
+## Start a workspace for project or professional work
+
+Open a folder for the project and run `afs context init --path .`. A Git
+repository is optional. For a new central workspace with per-project scopes,
+pass `--layout-version 2`. If PowerShell cannot find `afs`, use the
+`.venv\Scripts\afs.exe` from the checkout by its full path.
+
+1. Capture a next action with `afs tasks create "Review kickoff notes" --due 2027-01-15`.
+2. Give it an owner with `afs tasks claim <id> --agent NAME`. Review upcoming or
+   overdue work with `afs tasks list --due-by 2027-01-15` and close it with
+   `afs tasks complete <id>`.
+3. Run `afs coord status --agent NAME` to see local messages, handoffs, and open
+   work. Use `afs board accepted` for explicit agreements and `afs work people list`
+   for workspace contacts. Use `afs coord status --common` for shared operations in a central v2 context.
+4. Use `afs work communication preflight` to prepare a draft. Set
+   `AFS_TOOL_PROFILE=work` in your MCP client to expose the corresponding
+   files, tasks, messages, and communication tools. Use your calendar, host
+   scheduler, or an extension for delivered reminders and invitations.
+
+`afs guide work` lists the commands in the CLI. `afs guide extensions` points
+to the adapter contract and the local reflection workflow.
 
 ## Setup Choices
 

@@ -656,11 +656,13 @@ def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
     grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for event in packet.events:
         outcome = _outcome(event)
+        event_type = str(event.get("type") or "unknown")
+        action = event["metadata"].get("tool_name") if event_type == "mcp_tool" else None
         group_key = (
             outcome,
-            str(event.get("type") or "unknown"),
+            event_type,
             str(event.get("source") or "unknown"),
-            str(event.get("op") or "event"),
+            str(action or event.get("op") or "event"),
         )
         grouped[group_key].append(event)
 
@@ -690,6 +692,11 @@ def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
         f"{event_type}:{op} in attributed local history."
     )
     next_step = "Review the repeated failure before changing automation."
+    if event_type == "mcp_tool":
+        next_step = (
+            "Reproduce the repeated tool failure with a small evaluation. If a workspace-specific "
+            "capability is missing, use afs guide extensions and validate the adapter with afs plugins --json."
+        )
     return {
         "title": f"{label}: {source} {op}",
         "insight": insight,

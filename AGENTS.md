@@ -9,6 +9,8 @@ Startup Contract
 4. Use `context.query` before asking for context that may already be in memory, knowledge, or scratchpad.
 5. Prefer scratchpad/task/hivemind updates for handoff instead of ad hoc summaries.
 
+MCP tool names here are canonical AFS names (`context.query`). Hosts using `AFS_MCP_TOOL_NAME_STYLE=claude` (Antigravity, Claude) expose them with underscores (`context_query`); hosts without MCP prompt support use the CLI bootstrap.
+
 Working Rules
 1. Clarify goals, constraints, and done criteria before major edits.
 2. Prefer the smallest working change over architecture churn.
@@ -32,6 +34,12 @@ AFS Defaults
 - Use `items` for queued work and `hivemind` for cross-agent handoffs only when a task spans turns or tools.
 - Do not start training, embeddings, background agents, or domain MCP tooling unless the task explicitly needs that surface.
 - Use the host's native skill loader when available; AFS supplies skill roots and task context. Generic workflow coaching is optional; keep task constraints, permissions, and required checks.
+
+Swarm coordination
+- Poll `afs coord status --json` before multi-tool pending checks.
+- Claim work (`afs jobs claim` / `afs tasks claim`) and paths (`afs claims claim`) before editing shared trees.
+- Enable swarm profile with `AFS_SWARM_PROFILE=1` or `active_profile = "swarm"`; then accepted agreements (`afs handoff agree` / `afs board accepted`) are the default agreement surface. Non-swarm contexts stay opt-in.
+- `afs doctor --fix` creates `.afs/swarm/session.json` + doorbell stubs when swarm is on. Export `AFS_AGENT_NAME` for stream-scoped mail.
 
 Reference Material
 - Agent harness upgrade guide: `docs/AGENT_INTEGRATION_UPGRADE.md`

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .mcp.catalog import DEFAULT_MCP_TOOL_CATALOG
+
 WORKFLOW_CHOICES = (
     "general",
     "scan_fast",
@@ -18,6 +20,7 @@ TOOL_PROFILE_CHOICES = (
     "context_repair",
     "edit_and_verify",
     "handoff_only",
+    "work",
 )
 
 
@@ -207,6 +210,21 @@ WORKFLOW_DEFINITIONS = {
 }
 
 TOOL_PROFILE_DEFINITIONS = {
+    "work": SessionToolProfileDefinition(
+        name="work",
+        summary="Workspace notes, tasks, messages, and communication preflight.",
+        preferred_surfaces=(
+            *sorted(DEFAULT_MCP_TOOL_CATALOG),
+            "skill.match", "skill.read",
+            "task.create", "task.list", "task.claim", "task.complete",
+            "messages.read", "messages.send", "messages.ack",
+            "work.communication.preflight", "work.approvals.list",
+        ),
+        notes=(
+            "Use the CLI for people, reviewer suggestions, accepted agreements, and approvals.",
+            "Calendar events and delivered reminders belong to the user's calendar or an extension.",
+        ),
+    ),
     "default": SessionToolProfileDefinition(
         name="default",
         summary="Minimal context bridge for normal repo work.",
