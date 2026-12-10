@@ -179,6 +179,7 @@ jobs:
         tests/test_coord_status.py
         tests/test_swarm_profile.py
         tests/test_layout_migration.py::test_migration_fails_closed_without_private_destination_permissions
+        tests/test_layout_migration.py::test_loaded_plan_rejects_hash_tampering
         --tb=short
 
   build-docs:

@@ -1161,6 +1161,26 @@ def _stat_signature(path_stat: os.stat_result) -> tuple[int, int, int, int, int,
     )
 
 
+def _matches_open_file(path_stat: os.stat_result, descriptor_stat: os.stat_result) -> bool:
+    if os.name != "nt":
+        return _stat_signature(path_stat) == _stat_signature(descriptor_stat)
+    # Windows lstat reports creation time in st_ctime on Python 3.12,
+    # while fstat reports metadata change time. lstat also infers execute
+    # bits from the filename extension. Compare the shared file identity
+    # and fields with the same meaning across both APIs.
+    def shared_signature(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_mode & ~0o111,
+            info.st_size,
+            info.st_mtime_ns,
+            getattr(info, "st_birthtime_ns", info.st_ctime_ns),
+        )
+
+    return shared_signature(path_stat) == shared_signature(descriptor_stat)
+
+
 def _update_inventory_digest(
     digest: hashlib._Hash,
     *fields: bytes,
@@ -1262,7 +1282,7 @@ def inventory_source_tree(
         bytes_read = 0
         try:
             opened = os.fstat(descriptor)
-            if _stat_signature(before) != _stat_signature(opened):
+            if not _matches_open_file(before, opened):
                 raise ValueError(f"source changed while inventorying: {relative}")
             while chunk := os.read(descriptor, 1024 * 1024):
                 content_digest.update(chunk)
@@ -1275,8 +1295,8 @@ def inventory_source_tree(
         except FileNotFoundError as exc:
             raise ValueError(f"source changed while inventorying: {relative}") from exc
         if (
-            _stat_signature(before) != _stat_signature(after)
-            or _stat_signature(after) != _stat_signature(final_path_stat)
+            _stat_signature(opened) != _stat_signature(after)
+            or _stat_signature(before) != _stat_signature(final_path_stat)
             or bytes_read != before.st_size
         ):
             raise ValueError(f"source changed while inventorying: {relative}")
@@ -1617,13 +1637,13 @@ def load_migration_plan(path: Path) -> MigrationPlan:
         raise ValueError(f"migration plan must not be a symbolic link or reparse point: {plan_path}")
     if not stat.S_ISREG(before.st_mode):
         raise ValueError(f"migration plan must be a regular file: {plan_path}")
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = os.open(plan_path, flags)
     try:
         opened = os.fstat(descriptor)
-        if _stat_signature(before) != _stat_signature(opened):
+        if not _matches_open_file(before, opened):
             raise ValueError("migration plan changed while opening")
         chunks: list[bytes] = []
         total = 0
@@ -1637,8 +1657,8 @@ def load_migration_plan(path: Path) -> MigrationPlan:
         os.close(descriptor)
     final_path_stat = os.lstat(plan_path)
     if (
-        _stat_signature(before) != _stat_signature(after)
-        or _stat_signature(after) != _stat_signature(final_path_stat)
+        _stat_signature(opened) != _stat_signature(after)
+        or _stat_signature(before) != _stat_signature(final_path_stat)
     ):
         raise ValueError("migration plan changed while reading")
 
