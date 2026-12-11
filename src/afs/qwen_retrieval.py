@@ -63,6 +63,9 @@ class _Encoder:
         self.mx = mx
         self.device = _device(mx)
         self.tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+        if compact:
+            # Cap temporary allocations retained during lazy weight conversion.
+            mx.set_cache_limit(64 * 1024**2)
         with mx.stream(self.device):
             self.model = load_model(folder, lazy=True)
             # Keep CPU and one-shot inference at reference precision.
