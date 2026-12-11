@@ -1,0 +1,84 @@
+import json
+import subprocess
+
+import pytest
+
+from afs.cli import build_parser
+from afs.schema import AFSConfig, SensitivityConfig
+from afs.source_pack import build_packet
+
+
+@pytest.fixture()
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for directory in ("src", "docs", "data"):
+        (root / directory).mkdir()
+    files = {
+        "src/AFSTaskExtractor.swift": "func toggleCheckbox() {\n    // markdown tasks\n}\n",
+        "src/secret.py": "password = 'abc123456789' # markdown tasks",
+        "src/blocked.py": "markdown tasks excluded",
+        "src/hidden.py": "markdown tasks ignored",
+        "src/other.py": "markdown tasks " * 200,
+        "src/notes.txt": "markdown tasks private",
+        "data/training.py": "markdown tasks training",
+        "docs/decision.md": "Markdown tasks require an explicit checkbox.",
+        ".afsignore": "src/hidden.py",
+    }
+    for path, data in files.items():
+        (root / path).write_text(data)
+    (root / "docs/local-context.json").write_text(
+        json.dumps({"source": ["src", "data"], "references": ["docs/decision.md"]})
+    )
+    (root / "src/link.py").symlink_to(root / "data/training.py")
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    (root / "src/private.py").write_text("markdown tasks untracked")
+    return root
+
+
+@pytest.mark.parametrize("rule", ["never_export", "never_index", "never_embed"])
+def test_packet_scope_and_budget(repo, rule, monkeypatch):
+    monkeypatch.setenv("AFS_QWEN_ROOT", str(repo / "absent"))
+    config = AFSConfig(sensitivity=SensitivityConfig(**{rule: ["src/blocked.py"]}))
+    packet = build_packet(repo, "markdown tasks checkboxes", config, budget=800)
+    assert len(packet["packet"]) <= 800
+    paths = [hit["path"] for hit in packet["entries"]]
+    assert paths == ["src/AFSTaskExtractor.swift", "src/other.py", "docs/decision.md"]
+    assert "    // markdown" in packet["packet"]
+    assert packet["indexed"] == 3
+    assert not (repo / ".context").exists()
+    for entry in packet["entries"]:
+        assert entry["end"] == entry["start"] + entry["excerpt"].count("\n")
+
+
+def test_live_edit_and_narrow_override(repo):
+    target = repo / "src/other.py"
+    target.write_text("uniqueconcept")
+    packet = build_packet(repo, "uniqueconcept", AFSConfig(), roots=["src/other.py"])
+    assert packet["entries"][0]["path"] == "src/other.py"
+    target.write_text("different")
+    assert not build_packet(repo, "uniqueconcept", AFSConfig(), roots=["src/other.py"])["entries"]
+
+
+@pytest.mark.parametrize("root", ["..", "/tmp", "../other", ".context", "src/../../data"])
+def test_unsafe_root(repo, root):
+    with pytest.raises(ValueError):
+        build_packet(repo, "task", AFSConfig(), roots=[root])
+
+
+def test_parser_and_explicit_reranking(repo, monkeypatch):
+    args = build_parser().parse_args(
+        ["context", "packet", "query", "--local-qwen", "--chars", "512"]
+    )
+    assert args.local_qwen and args.chars == 512 and args._skip_cli_history
+    seen = []
+
+    def rank(self, query, hits, limit, **kwargs):
+        seen.extend(h.relative_path for h in hits)
+        return hits[:limit]
+
+    monkeypatch.setattr("afs.qwen_retrieval.QwenRetrieval.rank", rank)
+    packet = build_packet(repo, "markdown tasks", AFSConfig(), qwen=True, budget=512)
+    assert seen and all(p.startswith("src/") for p in seen)
+    assert len(packet["packet"]) <= 512

@@ -43,3 +43,19 @@ HF_HUB_OFFLINE=1 PYTHONPATH=src python scripts/eval_local_qwen.py
 ```
 
 On the eight existing AFS core retrieval cases, text found 3 of 8 expected files in the top five. Files and local Qwen each found 6 of 8. Their mean reciprocal ranks were 0.188, 0.521 and 0.542 respectively. The same cases informed tuning. Treat this as a regression check. It does not measure full-vector indexing or compare against another embedding model. Before changing defaults, test unseen questions from real work and compare latency, retrieval and privacy exclusions.
+
+## Assemble a local context packet
+
+Run from a project root. The default packet uses file ranking. Add `--local-qwen` to rerank code on the CPU.
+
+```sh
+afs context packet 'How do directed messages wake an agent?'
+afs context packet --local-qwen --chars 2400 'How does the search index handle sensitive paths?'
+afs context packet --source src/afs/cli --json 'where is the search command registered?'
+```
+
+The packet contains paths, one-based line numbers, and excerpts from the current working copies of Git-tracked files. The default budget of 3,600 characters applies to the rendered packet, including labels. JSON carries additional provenance. When space allows, a matching document occupies one slot. Check its date and applicability before relying on it as a decision.
+
+A project opts in with `docs/local-context.json`. For example, use `{"source":["src"],"references":["docs/decisions.md"]}`. List actual source files or directories and individual Markdown references. Alternatively, pass one or more `--source` paths. These replace the profile and select code only. A packet never searches other repositories or private AFS history. Hidden paths, symlinks, training and data directories, untracked files, the root ignore rules and configured sensitivity exclusions are respected. Review the content before sharing. The filters cannot recognize every possible secret in ordinary source.
+
+Each request uses temporary storage for a fresh snapshot and index, capped at 4,000 eligible files and 64 MiB. It leaves the regular indexes alone and skips AFS CLI invocation history. Shell history and a host application's own logs are separate. There is no automatic send, cloud fallback or cross-project aggregation. Use the existing context pack command for broader session state.

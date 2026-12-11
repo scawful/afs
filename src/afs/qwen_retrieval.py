@@ -132,9 +132,15 @@ class QwenRetrieval:
         return self.embedding.vector(f"{QWEN3_QUERY_INSTRUCTION} {query}")
 
     def rank(
-        self, query: str, hits: list[HybridSearchHit], limit: int, *, indexed: bool
+        self,
+        query: str,
+        hits: list[HybridSearchHit],
+        limit: int,
+        *,
+        indexed: bool,
+        ranked: bool = False,
     ) -> list[HybridSearchHit]:
-        candidates = rank_files(hits, 12)
+        candidates = hits[:12] if ranked else rank_files(hits, 12)
         if not candidates:
             return []
         vectors = None if indexed else self.query_vector(query)
