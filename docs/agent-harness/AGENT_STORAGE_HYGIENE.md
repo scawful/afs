@@ -149,8 +149,26 @@ Close build/deployment work with one storage status: what was removed, approxima
 space reclaimed, and which rollback copies or pending-task artifacts remain.
 If no generated output was created or made obsolete, no storage report is needed.
 
-Supported entrypoint: `~/src/scripts/agent-storage-reaper` (`dry-run`, `apply`,
-`weekly`). Weekly LaunchAgent `com.scawful.agent-storage-reaper` inventories on
-Sunday 12:05 and applies eligible build/ccache/merged cleanup only when free
-space is under 200 GiB. Agents may run `agent-storage-reaper dry-run` after a
-swarm consolidate pass; do not invent ad-hoc `rm` of build trees.
+## Weekly Mac review
+
+Run `~/src/scripts/agent-storage-reaper weekly --dry-run` to preview the same
+decision as the Sunday 12:05 LaunchAgent. Its receipts are under
+`~/.local/state/storage-cleanup/YYYY-MM-DD/`. The preview writes reports only.
+The scheduled job inventories every week. Below 200 GiB free it also checks the
+compiler cache limit and considers clean, merged linked worktrees.
+
+An idle build older than seven days goes into `review_builds`. A folder name or
+timestamp cannot establish task completion or identify unique evidence. The
+job leaves build directories for the project owner to inspect under the rules
+above. It no longer recursively removes directories by prefix.
+
+The automatic merged path is limited to plain checkouts in managed worktree
+roots with no ignored, untracked or modified content. Attachment, active chat
+directory, open file, process, revision or inspection failures prevent removal.
+Git refusal is final for that run. Follow the preservation gate above for
+anything that needs a separate archive or manual review.
+
+For a read-only view of Mac development storage run
+`python3 ~/src/lab/afs-scawful/scripts/storage_review.py --apfs --target-gib 200`.
+Use actual free space for cleanup results. Directory totals may count APFS
+clone blocks more than once.
