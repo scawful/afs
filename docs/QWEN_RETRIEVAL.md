@@ -1,0 +1,45 @@
+# Local file search and Qwen3 retrieval
+
+Start with distinct files when looking for the implementation of a feature. Run from the project you want to search.
+
+```sh
+afs search --mode files --limit 5 'wake an agent on directed mail'
+afs search --local-qwen --limit 5 'wake an agent on directed mail'
+```
+
+**Files** selects one passage per source file from up to 300 scoped hits. It favors high text and exact ranks alongside symbol and path matches. It loads no neural models. Use plain `afs search` to see multiple passages in a file.
+
+**Local Qwen** embeds the query and up to 12 distinct candidate passages, combines their similarity ranks with the first pass, and reranks 6 to 10 candidates when available. It compares the model's yes and no logits and combines the resulting rank with the first pass. Use a limit of 1 to 10. The first pass requires a lexical match somewhere in the candidate file. An empty shortlist returns immediately.
+
+**Full local vectors** can find passages that use different vocabulary. Start with a small project. The first run embeds all eligible chunks in scope on CPU, which can take a long time. Reuse the same project and context for later searches. Pass `--rebuild` after source changes or replacing weights.
+
+```sh
+afs search --local-qwen --semantic --limit 3 --json 'regain access to my account'
+```
+
+Keep `--local-qwen` in the command for offline retrieval. Plain `--semantic` uses the existing provider settings and may contact an external service. Provider and model overrides are rejected with local Qwen. No provider discovery, automatic download, or remote fallback is used in this mode. Missing required model files cause an error when the model is needed. Ordinary search, context queries and MCP defaults are unchanged.
+
+## Install and restore
+
+On Apple Silicon use the AFS environment with the `mlx` extra and tokenizers. The tested setup uses Python 3.14, mlx 0.32.5, mlx-embeddings 0.1.0 and tokenizers 0.23.3. Set `AFS_QWEN_ROOT` to override the default `~/models/qwen-retrieval`. Put each original model in its own directory under this root.
+
+- [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) produces 1,024-dimensional passage and instructed query vectors.
+- [Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B) scores pairs using the publisher's prompt and tied output weights.
+
+Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. Use the original weights. Quantized conversions do not work with this loader. Both models use MLX CPU streams and float32 math. Allow about 4.8 GB just for the two sets of in-memory weights, plus working memory.
+
+## Inspect results
+
+`--json` reports paths, scores, model names and index provenance. For `qwen-shortlist`, `semantic_requested=false` refers to the full index. Inspect the `qwen_embedding` and `qwen_reranker` signals for per-query work. For `qwen-hybrid`, check `semantic_status=ready` and the `semantic` and `qwen_reranker` signals. The final score combines ranks and is not a confidence probability.
+
+Both file search and the shortlist use `.afs/search-qwen` inside the context root. Full vectors use `.afs/search-qwen-full`. Both use shorter passages of 120 words with 24 words of overlap. The original `.afs/search` remains separate. Project scope and sensitivity rules still apply. Excluded sources may explain a missing answer. Avoid weakening those rules to raise a benchmark score.
+
+## Reproduce the comparison
+
+From the repository root with the MLX environment active, run the following. The script indexes only `src/` in temporary storage to exclude the question file. It reports per-question paths, timings, top-one and top-five counts, and mean reciprocal rank at five.
+
+```sh
+HF_HUB_OFFLINE=1 PYTHONPATH=src python scripts/eval_local_qwen.py
+```
+
+On the eight existing AFS core retrieval cases, text found 3 of 8 expected files in the top five. Files and local Qwen each found 6 of 8. Their mean reciprocal ranks were 0.188, 0.521 and 0.542 respectively. The same cases informed tuning. Treat this as a regression check. It does not measure full-vector indexing or compare against another embedding model. Before changing defaults, test unseen questions from real work and compare latency, retrieval and privacy exclusions.

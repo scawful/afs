@@ -90,6 +90,9 @@ def search_command(args: argparse.Namespace) -> int:
     from ..search_service import ScopedSearchRequest, search_scoped
 
     manager, project, context = _manager_context(args)
+    local_qwen = bool(getattr(args, "local_qwen", False))
+    if local_qwen and (args.provider or args.model):
+        raise ValueError("--local-qwen cannot be combined with --provider or --model")
     result = search_scoped(
         ScopedSearchRequest(
             context_root=context,
@@ -99,7 +102,8 @@ def search_command(args: argparse.Namespace) -> int:
             limit=args.limit,
             rebuild=bool(args.rebuild),
             semantic=bool(args.semantic),
-            embedding_provider=args.provider,
+            embedding_provider=args.provider or "gemini",
+            local_qwen=local_qwen,
             embedding_model=args.model,
             all_projects=bool(args.all_projects),
         ),
@@ -876,9 +880,9 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     search.add_argument("query", help="Non-empty search query.")
     search.add_argument(
         "--mode",
-        choices=["text", "symbol"],
+        choices=["text", "symbol", "files"],
         default="text",
-        help="Local retrieval mode when --semantic is not enabled.",
+        help="Use files for one keyword match per file without loading models.",
     )
     search.add_argument("--limit", type=int, default=10)
     search.add_argument(
@@ -892,8 +896,14 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
         help="Explicitly enable semantic embeddings for this rebuild/query.",
     )
     search.add_argument(
+        "--local-qwen",
+        action="store_true",
+        help="Rerank scoped matches offline with Qwen3 on Mac CPU. Add --semantic "
+        "to build a separate full vector index (expensive). Limit 1 to 10.",
+    )
+    search.add_argument(
         "--provider",
-        default="gemini",
+        default=None,
         choices=["auto", "lmstudio", "ollama", "gemini", "openai", "fastembed", "mlx"],
         help=(
             "Embedding provider used with --semantic (default: gemini; "

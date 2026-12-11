@@ -246,7 +246,8 @@ class HybridSearchEngine:
     def __init__(self, index_root: Path) -> None:
         candidate = lexical_absolute(index_root)
         self._trusted_boundary: Path | None = None
-        if candidate.name == "search" and candidate.parent.name == ".afs":
+        managed = {"search", "search-qwen", "search-qwen-full"}
+        if candidate.name in managed and candidate.parent.name == ".afs":
             self._trusted_boundary = candidate.parent.parent
             candidate = assert_no_linklike_components(
                 candidate,

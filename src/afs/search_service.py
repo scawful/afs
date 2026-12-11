@@ -9,6 +9,7 @@ boundaries enforced by ``afs search``.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -51,20 +52,28 @@ class ScopedSearchRequest:
     embedding_model: str | None = None
     all_projects: bool = False
     excluded_paths: tuple[Path, ...] = ()
+    local_qwen: bool = False
 
     def __post_init__(self) -> None:
         query = self.query.strip()
         if not query:
             raise ValueError("search query cannot be empty")
-        if self.mode not in {"text", "symbol"}:
-            raise ValueError("search mode must be 'text' or 'symbol'")
+        if self.mode not in {"text", "symbol", "files"}:
+            raise ValueError("search mode must be text, symbol or files")
         if isinstance(self.limit, bool) or not isinstance(self.limit, int):
             raise ValueError("search limit must be an integer")
         if not 1 <= self.limit <= 100:
             raise ValueError("search limit must be between 1 and 100")
-        for field_name in ("rebuild", "semantic", "all_projects"):
+        for field_name in ("rebuild", "semantic", "all_projects", "local_qwen"):
             if not isinstance(getattr(self, field_name), bool):
                 raise ValueError(f"search {field_name} must be a boolean")
+        if self.mode == "files" and self.semantic:
+            raise ValueError("files mode uses keyword search only")
+        if self.local_qwen:
+            if self.mode != "text" or self.limit > 10:
+                raise ValueError("local Qwen supports text queries with limit 1 to 10")
+            if self.embedding_model or self.embedding_provider not in {"gemini", "local-qwen"}:
+                raise ValueError("local Qwen uses fixed local models")
         provider = self.embedding_provider.strip()
         if not provider:
             raise ValueError("embedding provider cannot be empty")
@@ -127,6 +136,14 @@ class ScopedSearchResult:
                 "build": _build_payload(self.build),
             }
         )
+        if self.response.mode in {"qwen-shortlist", "qwen-hybrid"}:
+            from .qwen_retrieval import RERANKER
+
+            payload.update(
+                embedding_provider=self.embedding_provider,
+                embedding_model=self.embedding_model,
+                reranker=RERANKER,
+            )
         return payload
 
 
@@ -279,9 +296,19 @@ def search_scoped(
     context = request.context_root.expanduser().resolve()
     project = request.project_path.expanduser().resolve()
     index_root = resolve_system_path(context, "search")
+    file_search = request.local_qwen or request.mode == "files"
+    qwen = None
+    if request.local_qwen:
+        from .qwen_retrieval import QwenRetrieval
+
+        qwen = QwenRetrieval()
+    if file_search:
+        index_root = index_root.with_name(
+            "search-qwen-full" if request.semantic else "search-qwen"
+        )
     engine = HybridSearchEngine(index_root)
     has_index = engine.current_path.is_file() or engine.metadata_path.is_file()
-    resolved_provider = request.embedding_provider
+    resolved_provider = "local-qwen" if qwen else request.embedding_provider
     resolved_endpoint = ""
     if resolved_provider == "auto" and request.semantic:
         from .embeddings import select_auto_embedding_provider
@@ -308,6 +335,9 @@ def search_scoped(
     requested_model = request.embedding_model or auto_model or default_models.get(
         resolved_provider, "nomic-embed-text"
     )
+
+    if qwen:
+        requested_model = qwen._afs_embedding_model
 
     previous_metadata = _read_metadata(engine) if has_index else {}
     previously_consented_scopes: frozenset[str] = frozenset()
@@ -354,8 +384,12 @@ def search_scoped(
 
     # This is the network/privacy boundary: no embedding backend is even
     # constructed unless the caller explicitly requested semantic retrieval.
-    embed_fn = None
-    if request.semantic:
+    embed_fn: Callable[[str], list[float]] | None = None
+    if request.semantic and qwen:
+        # Validate availability before publishing a generation.
+        _ = qwen.embedding
+        embed_fn = qwen
+    elif request.semantic:
         # Resolve the factory at the semantic boundary instead of module import
         # time.  Besides making the opt-in explicit, this keeps provider
         # selection patchable by library consumers and tests.
@@ -382,16 +416,23 @@ def search_scoped(
         or not policy_index_ready
         or (request.semantic and not semantic_index_ready)
     ):
-        build = engine.build(scoped.sources, embed_fn=embed_fn)
+        if file_search:
+            # Keep the matching lines inside the reranker and preview budgets.
+            build = engine.build(
+                scoped.sources, embed_fn=embed_fn, chunk_tokens=120, chunk_overlap=24
+            )
+        else:
+            build = engine.build(scoped.sources, embed_fn=embed_fn)
 
     response = engine.search(
         request.query,
         scope_ids=(scoped.scope_id,) if scoped.scope_id != COMMON_SCOPE_ID else (),
         include_common=True,
         all_projects=request.all_projects,
-        mode="hybrid" if request.semantic else request.mode,
-        top_k=request.limit,
-        recreate_query_embedder=request.semantic,
+        mode="hybrid" if request.semantic else ("text" if file_search else request.mode),
+        top_k=300 if file_search else request.limit,
+        query_embed_fn=qwen.query_vector if qwen and request.semantic else None,
+        recreate_query_embedder=request.semantic and not qwen,
         required_scope_ids=sorted(
             {source.scope_id for source in scoped.sources if source.path.exists()}
         ),
@@ -409,6 +450,24 @@ def search_scoped(
             patterns=export_patterns,
         )
     ]
+    if qwen:
+        if request.semantic and response.semantic_status != "ready":
+            raise RuntimeError(f"Local Qwen index unavailable: {response.semantic_reason}")
+        eligible = [
+            hit for hit in response.results
+            if not hybrid_hit_blocked(
+                hit, context_root=context, patterns=config.sensitivity.never_embed
+            )
+        ]
+        response.results = qwen.rank(
+            request.query, eligible, request.limit, indexed=request.semantic
+        )
+        response.mode = "qwen-hybrid" if request.semantic else "qwen-shortlist"
+    elif request.mode == "files":
+        from .qwen_retrieval import rank_files
+
+        response.results = rank_files(response.results, request.limit)
+        response.mode = "files"
     return ScopedSearchResult(
         response=response,
         context_root=context,

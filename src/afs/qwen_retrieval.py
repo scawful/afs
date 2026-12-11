@@ -1,0 +1,178 @@
+"""Offline Qwen3 retrieval on Apple Silicon. No endpoint or Hub resolution."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import replace
+from functools import cached_property
+from pathlib import Path
+
+import numpy as np
+
+from .embeddings import QWEN3_QUERY_INSTRUCTION
+from .hybrid_search import HybridSearchHit
+
+EMBEDDING = "Qwen3-Embedding-0.6B"
+RERANKER = "Qwen3-Reranker-0.6B"
+PREFIX = (
+    "<|im_start|>system\nJudge whether the Document meets the requirements based "
+    'on the Query and the Instruct provided. Note that the answer can only be "yes" '
+    'or "no".<|im_end|>\n<|im_start|>user\n'
+    "<Instruct>: Given a search query, retrieve relevant passages that answer the query\n"
+    "<Query>: "
+)
+SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+
+class _Encoder:
+    def __init__(self, folder: Path) -> None:
+        for name in ("config.json", "model.safetensors", "tokenizer.json"):
+            if not (folder / name).is_file():
+                raise RuntimeError(f"Missing local Qwen file: {folder / name}")
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+        if (
+            config.get("model_type") != "qwen3"
+            or not config.get("tie_word_embeddings")
+            or config.get("quantization")
+            or config.get("hidden_size") != 1024
+        ):
+            raise ValueError(f"Expected the original tied Qwen3 0.6B weights in {folder}")
+        try:
+            import mlx.core as mx
+            from mlx_embeddings.utils import load_model
+            from tokenizers import Tokenizer
+        except ImportError as exc:
+            raise RuntimeError("Local Qwen requires mlx-embeddings and tokenizers") from exc
+        self.mx = mx
+        self.tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+        with mx.stream(mx.cpu):
+            self.model = load_model(folder, lazy=True)
+            # CPU matrix multiplication is much faster in float32 than packed 4-bit.
+            self.model.set_dtype(mx.float32)
+            mx.eval(self.model.parameters())
+
+    def tokens(self, text: str) -> list[int]:
+        return list(self.tokenizer.encode(text, add_special_tokens=False).ids)
+
+    def vector(self, text: str) -> list[float]:
+        with self.mx.stream(self.mx.cpu):
+            ids = self.tokens(text)[:256]
+            if not ids:
+                raise ValueError("Empty Qwen input")
+            return list(self.model(self.mx.array([ids])).text_embeds[0].tolist())
+
+    def relevance(self, query: str, document: str) -> float:
+        mx = self.mx
+        # Truncate fields separately so a long question cannot displace the
+        # entire passage or the assistant suffix.
+        ids = (
+            self.tokens(PREFIX + query[:1024])[:160]
+            + self.tokens("\n<Document>: " + document)[:256]
+            + self.tokens(SUFFIX)
+        )
+        with mx.stream(mx.cpu):
+            hidden = self.model(mx.array([ids])).last_hidden_state[0, -1]
+            # Qwen3 0.6B ties the LM head to the input embeddings. Project only
+            # the two answer tokens, without materializing the full vocabulary.
+            answers = [self.tokenizer.token_to_id(word) for word in ("no", "yes")]
+            weights = self.model.model.embed_tokens(mx.array(answers))
+            return float(mx.softmax(weights @ hidden)[1].item())
+
+
+def rank_files(hits: list[HybridSearchHit], limit: int) -> list[HybridSearchHit]:
+    """Select distinct file matches without loading either model."""
+
+    # Take a single passage per file before spending CPU on repeated matches.
+    # Preserve strong BM25 matches even when path and project signals
+    # repeatedly reward the same prefix in a large source tree.
+    def priority(hit: HybridSearchHit) -> float:
+        return sum(
+            weight / (4 + hit.signals[name]["rank"])
+            for name, weight in (
+                ("text", 2),
+                ("semantic", 2),
+                ("exact", 2),
+                ("symbol", 1),
+                ("path", 1),
+            )
+            if name in hit.signals
+        )
+
+    unique: dict[str, HybridSearchHit] = {}
+    for hit in sorted(hits, key=priority, reverse=True):
+        unique.setdefault(hit.source_path, hit)
+    return [replace(hit, score=priority(hit)) for hit in list(unique.values())[:limit]]
+
+
+class QwenRetrieval:
+    """Load the original models lazily within one search."""
+
+    _afs_embedding_provider = "local-qwen"
+    _afs_embedding_model = EMBEDDING
+    _afs_embedding_dimension = 1024
+    _afs_embedding_query_instruction = QWEN3_QUERY_INSTRUCTION
+
+    def __init__(self) -> None:
+        self.root = Path(os.getenv("AFS_QWEN_ROOT") or "~/models/qwen-retrieval").expanduser()
+
+    @cached_property
+    def embedding(self) -> _Encoder:
+        return _Encoder(self.root / EMBEDDING)
+
+    @cached_property
+    def reranker(self) -> _Encoder:
+        return _Encoder(self.root / RERANKER)
+
+    def __call__(self, text: str) -> list[float]:
+        return self.embedding.vector(text)
+
+    def query_vector(self, query: str) -> list[float]:
+        return self.embedding.vector(f"{QWEN3_QUERY_INSTRUCTION} {query}")
+
+    def rank(
+        self, query: str, hits: list[HybridSearchHit], limit: int, *, indexed: bool
+    ) -> list[HybridSearchHit]:
+        candidates = rank_files(hits, 12)
+        if not candidates:
+            return []
+        vectors = None if indexed else self.query_vector(query)
+        selected: list[tuple[float, HybridSearchHit]] = []
+        for rank, hit in enumerate(candidates, 1):
+            signals = dict(hit.signals)
+            signals["first_pass"] = {"rank": rank, "score": hit.score}
+            score = hit.score
+            if vectors is not None:
+                text = f"{hit.relative_path}\n{hit.text_preview}"
+                score = float(np.dot(vectors, self(text)))
+                if not math.isfinite(score):
+                    raise ValueError("Non-finite Qwen embedding score")
+                signals["qwen_embedding"] = {"score": score}
+            selected.append((score, replace(hit, signals=signals)))
+        selected.sort(key=lambda pair: -pair[0])
+        # The cross-encoder cannot recover a good lexical match dropped by
+        # vector filtering. Fuse both ranks before trimming the candidate pool.
+        shortlist = []
+        for position, (_, hit) in enumerate(selected, 1):
+            if vectors is not None:
+                hit.signals["qwen_embedding"]["rank"] = position
+            lexical_rank = hit.signals["first_pass"]["rank"]
+            shortlist.append((1 / (4 + position) + 1 / (4 + lexical_rank), hit))
+        shortlist.sort(key=lambda pair: -pair[0])
+        results = []
+        for position, (_, hit) in enumerate(shortlist[: max(6, limit)], 1):
+            doc = f"{hit.relative_path}\n{hit.text_preview}"
+            relevance = self.reranker.relevance(query, doc)
+            if not 0 <= relevance <= 1:
+                raise ValueError("Invalid Qwen relevance score")
+            hit.signals["qwen_reranker"] = {"input_rank": position, "score": relevance}
+            results.append(replace(hit, score=relevance))
+        # Combine ranks, since raw model probabilities and retrieval scores
+        # have unrelated scales. Break ties in favor of the cross-encoder.
+        fused = []
+        for rank, hit in enumerate(sorted(results, key=lambda hit: -hit.score), 1):
+            hit.signals["qwen_reranker"]["rank"] = rank
+            score = 1 / (4 + rank) + 1 / (4 + hit.signals["first_pass"]["rank"])
+            fused.append(replace(hit, score=score))
+        return sorted(fused, key=lambda hit: -hit.score)[:limit]
