@@ -17,7 +17,10 @@ from .qwen_retrieval import QwenRetrieval, rank_files
 from .schema import AFSConfig
 from .sensitivity import SensitivityRuleSet, is_default_index_excluded
 
-CODE = {".py", ".swift", ".ts", ".tsx", ".js", ".go", ".rs", ".cc", ".cpp", ".h", ".hpp", ".asm"}
+CODE = {
+    ".asm", ".cc", ".cpp", ".el", ".go", ".h", ".hpp", ".js",
+    ".lua", ".py", ".rs", ".sh", ".swift", ".ts", ".tsx",
+}
 SKIP = {
     "data",
     "models",

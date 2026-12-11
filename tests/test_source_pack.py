@@ -52,6 +52,21 @@ def test_packet_scope_and_budget(repo, rule, monkeypatch):
         assert entry["end"] == entry["start"] + entry["excerpt"].count("\n")
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_script_sources_remain_scoped(repo, tmp_path, cached):
+    for path in ("src/menu.lua", "src/verify.sh", "src/dispatch.el", "data/private.el"):
+        (repo / path).write_text("example lookup identifier")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    (repo / "src/local.sh").write_text("example lookup identifier")
+    packet = build_packet(
+        repo, "identifier", AFSConfig(), roots=["src", "data"],
+        cache=tmp_path / "cache" if cached else None,
+    )
+    assert {entry["path"] for entry in packet["entries"]} == {
+        "src/menu.lua", "src/verify.sh", "src/dispatch.el",
+    }
+
+
 def test_live_edit_and_narrow_override(repo):
     target = repo / "src/other.py"
     target.write_text("uniqueconcept")
