@@ -26,6 +26,19 @@ PREFIX = (
 SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
 
+def _device(mx):
+    requested = os.getenv("AFS_QWEN_DEVICE", "auto")
+    if requested not in {"auto", "cpu", "gpu"}:
+        raise ValueError("AFS_QWEN_DEVICE must be auto, cpu, or gpu")
+    if requested == "cpu":
+        return mx.cpu
+    if mx.is_available(mx.gpu):
+        return mx.gpu
+    if requested == "gpu":
+        raise RuntimeError("AFS_QWEN_DEVICE=gpu requires an available MLX GPU")
+    return mx.cpu
+
+
 class _Encoder:
     def __init__(self, folder: Path) -> None:
         for name in ("config.json", "model.safetensors", "tokenizer.json"):
@@ -46,10 +59,11 @@ class _Encoder:
         except ImportError as exc:
             raise RuntimeError("Local Qwen requires mlx-embeddings and tokenizers") from exc
         self.mx = mx
+        self.device = _device(mx)
         self.tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
-        with mx.stream(mx.cpu):
+        with mx.stream(self.device):
             self.model = load_model(folder, lazy=True)
-            # CPU matrix multiplication is much faster in float32 than packed 4-bit.
+            # Preserve the reference precision on both devices.
             self.model.set_dtype(mx.float32)
             mx.eval(self.model.parameters())
 
@@ -57,7 +71,7 @@ class _Encoder:
         return list(self.tokenizer.encode(text, add_special_tokens=False).ids)
 
     def vector(self, text: str) -> list[float]:
-        with self.mx.stream(self.mx.cpu):
+        with self.mx.stream(self.device):
             ids = self.tokens(text)[:256]
             if not ids:
                 raise ValueError("Empty Qwen input")
@@ -72,7 +86,7 @@ class _Encoder:
             + self.tokens("\n<Document>: " + document)[:256]
             + self.tokens(SUFFIX)
         )
-        with mx.stream(mx.cpu):
+        with mx.stream(self.device):
             hidden = self.model(mx.array([ids])).last_hidden_state[0, -1]
             # Qwen3 0.6B ties the LM head to the input embeddings. Project only
             # the two answer tokens, without materializing the full vocabulary.

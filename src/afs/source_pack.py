@@ -83,7 +83,12 @@ def _snapshot(
         rules.extend(load_ignore_file(assert_no_linklike_components(root / name, boundary=root)))
     tracked = (
         subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--cached", "-z", "--"],
+            [
+                # Only read index names. A worktree monitor can stall on IPC.
+                "git", "-C", str(root), "-c", "core.fsmonitor=false",
+                "--literal-pathspecs", "ls-files", "--cached", "-z",
+                "--", *sorted(set(roots) | docs),
+            ],
             capture_output=True,
             check=True,
             timeout=20,

@@ -184,3 +184,14 @@ def test_unsupported_version_rejected(repo, tmp_path):
         conn.execute("PRAGMA user_version=9")
     with pytest.raises(ValueError, match="Unsupported packet index version"):
         build_packet(repo, "markdown tasks", AFSConfig(), cache=cache)
+
+
+def test_literal_git_scope(repo, tmp_path):
+    directory = repo / "src[1]"
+    directory.mkdir()
+    (directory / "literal.py").write_text("markdown tasks")
+    subprocess.run(["git", "-C", str(repo), "add", "--all"], check=True)
+    result = build_packet(repo, "markdown tasks", AFSConfig(), roots=["src[1]"],
+                          cache=tmp_path / "index")
+    assert [entry["path"] for entry in result["entries"]] == ["src[1]/literal.py"]
+    assert result["index"]["changed"] == 1

@@ -136,3 +136,24 @@ def test_non_finite_reranking_is_rejected(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="Invalid Qwen relevance"):
         model.rank("x", [hit], 1, indexed=True)
+
+
+def test_device_selection(monkeypatch):
+    from types import SimpleNamespace
+
+    from afs.qwen_retrieval import _device
+
+    mx = SimpleNamespace(cpu="cpu", gpu="gpu", is_available=lambda _: True)
+    monkeypatch.delenv("AFS_QWEN_DEVICE", raising=False)
+    assert _device(mx) == "gpu"
+    monkeypatch.setenv("AFS_QWEN_DEVICE", "cpu")
+    assert _device(mx) == "cpu"
+    mx.is_available = lambda _: False
+    monkeypatch.setenv("AFS_QWEN_DEVICE", "auto")
+    assert _device(mx) == "cpu"
+    monkeypatch.setenv("AFS_QWEN_DEVICE", "gpu")
+    with pytest.raises(RuntimeError, match="GPU"):
+        _device(mx)
+    monkeypatch.setenv("AFS_QWEN_DEVICE", "cuda")
+    with pytest.raises(ValueError, match="AFS_QWEN_DEVICE"):
+        _device(mx)

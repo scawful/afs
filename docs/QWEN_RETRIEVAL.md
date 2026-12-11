@@ -11,7 +11,7 @@ afs search --local-qwen --limit 5 'wake an agent on directed mail'
 
 **Local Qwen** embeds the query and up to 12 distinct candidate passages, combines their similarity ranks with the first pass, and reranks 6 to 10 candidates when available. It compares the model's yes and no logits and combines the resulting rank with the first pass. Use a limit of 1 to 10. The first pass requires a lexical match somewhere in the candidate file. An empty shortlist returns immediately.
 
-**Full local vectors** can find passages that use different vocabulary. Start with a small project. The first run embeds all eligible chunks in scope on CPU, which can take a long time. Reuse the same project and context for later searches. Pass `--rebuild` after source changes or replacing weights.
+**Full local vectors** can find passages that use different vocabulary. Start with a small project. The first run embeds all eligible chunks in scope locally, which can take a long time. Reuse the same project and context for later searches. Pass `--rebuild` after source changes or replacing weights.
 
 ```sh
 afs search --local-qwen --semantic --limit 3 --json 'regain access to my account'
@@ -26,7 +26,7 @@ On Apple Silicon use the AFS environment with the `mlx` extra and tokenizers. Th
 - [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) produces 1,024-dimensional passage and instructed query vectors.
 - [Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B) scores pairs using the publisher's prompt and tied output weights.
 
-Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. Use the original weights. Quantized conversions do not work with this loader. Both models use MLX CPU streams and float32 math. Allow about 4.8 GB just for the two sets of in-memory weights, plus working memory.
+Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. Use the original weights. Quantized conversions do not work with this loader. Both models use float32 math. `AFS_QWEN_DEVICE=auto` uses the Mac GPU when MLX reports it available and otherwise uses CPU. Set `AFS_QWEN_DEVICE=cpu` to reserve GPU capacity or `AFS_QWEN_DEVICE=gpu` to require GPU support. Allow about 4.8 GB just for the two sets of in-memory weights, plus working memory.
 
 ## Inspect results
 
@@ -46,7 +46,7 @@ On the eight existing AFS core retrieval cases, text found 3 of 8 expected files
 
 ## Assemble a local context packet
 
-Run from a project root. The default packet uses file ranking. Add `--local-qwen` to rerank code on the CPU.
+Run from a project root. The default packet uses file ranking. Add `--local-qwen` to rerank code locally.
 
 ```sh
 afs context packet 'How do directed messages wake an agent?'
