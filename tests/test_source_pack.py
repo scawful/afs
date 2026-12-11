@@ -132,3 +132,27 @@ def test_explicit_build_script_scope_not_generated_tree(repo):
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     d = build_packet(repo, "materialize workspace", AFSConfig(), roots=["Scripts/Build", "build"])
     assert [e["path"] for e in d["entries"]] == ["Scripts/Build/local_ci.py"]
+
+
+def test_incremental_packet_reconciles_edits_and_policy(repo, tmp_path):
+    cache = tmp_path / "cache"
+
+    def run():
+        return build_packet(repo, "markdown tasks", AFSConfig(), cache=cache)
+
+    first = run()
+    second = run()
+    assert first["entries"] == second["entries"]
+    assert second["index"]["changed"] == 0
+    assert second["index"]["reused"] > 1
+    assert all("secret" not in e["path"] for e in second["entries"])
+    (repo / "src/AFSTaskExtractor.swift").write_text("markdown tasks changed")
+    assert run()["index"]["changed"] == 1
+    (repo / ".afsignore").write_text("src/hidden.py\nsrc/AFSTaskExtractor.swift")
+    (repo / "src/other.py").unlink()
+    final = run()
+    assert final["index"]["removed"] == 2
+    assert all(
+        "Extractor" not in e["path"] and "other.py" not in e["path"] for e in final["entries"]
+    )
+    assert next(cache.glob("*/*.sqlite3")).stat().st_mode & 0o077 == 0

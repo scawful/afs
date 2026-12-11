@@ -48,7 +48,13 @@ def _paths(values: object) -> list[str]:
     return [Path(v).as_posix() for v in values]
 
 
-def _snapshot(root: Path, dest: Path, config: AFSConfig, roots: list[str]) -> set[str]:
+def _snapshot(
+    root: Path,
+    dest: Path,
+    config: AFSConfig,
+    roots: list[str],
+    contents: dict[str, bytes] | None = None,
+) -> set[str]:
     docs: set[str] = set()
     if roots:
         roots = _paths(roots)
@@ -124,6 +130,9 @@ def _snapshot(root: Path, dest: Path, config: AFSConfig, roots: list[str]) -> se
         count += 1
         if size > 64 * 1024**2 or count > 4000:
             raise ValueError("Narrow --source to a smaller code directory")
+        if contents is not None:
+            contents[rel] = data
+            continue
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
@@ -162,6 +171,7 @@ def build_packet(
     auto: bool = False,
     budget: int = 3600,
     limit: int = 5,
+    cache: Path | None = None,
 ) -> dict[str, Any]:
     if not query.strip() or not 1 <= limit <= 10 or not 512 <= budget <= 16000:
         raise ValueError("Use a task, 1–10 hits and a budget of 512–16000 characters")
@@ -171,17 +181,26 @@ def build_packet(
     with TemporaryDirectory(prefix="afs-packet-") as folder:
         tree = Path(folder) / "snapshot"
         tree.mkdir()
-        docs = _snapshot(root, tree, config, roots or [])
-        engine = HybridSearchEngine(Path(folder) / "index")
-        build = engine.build(
-            [HybridSource(tree, "common", identity_root=root)], chunk_tokens=120, chunk_overlap=24
-        )
-        if build.errors or build.capped_sources:
-            raise RuntimeError("Incomplete source index. Check paths or narrow --source.")
+        contents: dict[str, bytes] = {}
+        docs = _snapshot(root, tree, config, roots or [], contents if cache else None)
         terms = _concepts(query)
         words = [w for w in query.split() if w.lower() not in _COMMON]
         search_text = " ".join(words + sorted(terms)) or query
-        hits = engine.search(search_text, mode="text", top_k=300).results
+        if cache is not None:
+            from .packet_index import update
+
+            hits, stats = update(root, tree, cache, search_text, contents)
+        else:
+            engine = HybridSearchEngine(Path(folder) / "index")
+            build = engine.build(
+                [HybridSource(tree, "common", identity_root=root)],
+                chunk_tokens=120,
+                chunk_overlap=24,
+            )
+            if build.errors or build.capped_sources:
+                raise RuntimeError("Incomplete source index. Check paths or narrow --source.")
+            hits = engine.search(search_text, mode="text", top_k=300).results
+            stats = {"indexed": build.indexed_files}
 
         # Choose the passage before collapsing files. A high path rank on a
         # file header must not hide the actual matching function farther down.
@@ -257,11 +276,8 @@ def build_packet(
             if room < 24:
                 continue
             # Read the already-filtered snapshot so code indentation survives.
-            lines = (
-                (tree / hit.relative_path)
-                .read_text(encoding="utf-8", errors="replace")
-                .splitlines()
-            )
+            data = contents[hit.relative_path] if cache else (tree / hit.relative_path).read_bytes()
+            lines = data.decode("utf-8", errors="replace").splitlines()
             first = hit.line_start
             passage = lines[first - 1 : hit.line_end]
             if len("\n".join(passage)) > room and terms and passage:
@@ -301,7 +317,8 @@ def build_packet(
                 "query_terms": len(terms),
                 "external_requests": False,
             },
-            "indexed": build.indexed_files,
+            "indexed": stats["indexed"],
+            "index": stats,
             "entries": entries,
             "packet": "\n\n".join(sections),
         }
@@ -320,6 +337,7 @@ def packet_command(args: argparse.Namespace) -> int:
         auto=args.auto,
         budget=args.chars,
         limit=args.limit,
+        cache=Path.home() / ".local/state/afs/packets" if args.incremental else None,
     )
     print(json.dumps(result, ensure_ascii=False) if args.json else result["packet"])
     return 0

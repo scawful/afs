@@ -1048,6 +1048,7 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     route = packet.add_mutually_exclusive_group()
     route.add_argument("--local-qwen", action="store_true", help="Rerank source matches on the Mac CPU.")
     route.add_argument("--auto", action="store_true", help="Try local CPU reranking only on weak multi-file matches.")
+    packet.add_argument("--incremental", action="store_true", help="Reuse a private local text index for this checkout.")
     packet.add_argument("--chars", type=int, default=3600, help="Maximum length of the rendered packet.")
     packet.add_argument("--limit", type=int, default=5)
     packet.add_argument("--json", action="store_true")
