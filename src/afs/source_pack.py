@@ -151,7 +151,9 @@ def _concepts(text: str) -> set[str]:
     for token in re.findall(r"[a-z0-9]{3,}", split.lower()):
         if token in _COMMON:
             continue
-        if token.endswith(("xes", "ches", "shes")):
+        if token == "queries":
+            token = "query"
+        elif token.endswith(("xes", "ches", "shes", "sses")):
             token = token[:-2]
         elif len(token) > 4 and token.endswith("s") and not token.endswith("ss"):
             token = token[:-1]
