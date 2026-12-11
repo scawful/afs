@@ -1,0 +1,234 @@
+"""One private, on-demand Mac Qwen worker. Only filtered shortlists cross the socket."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import os
+import socket
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+from .hybrid_search import HybridSearchHit
+from .index_storage import index_file_lock
+from .path_safety import assert_no_linklike_components
+from .qwen_retrieval import EMBEDDING, RERANKER, QwenRetrieval
+
+MAX_BYTES = 1024 * 1024
+
+
+def _pressure() -> int:
+    """Darwin pressure flags: normal 1, warning 2, critical 4. Unknown retires."""
+    value = ctypes.c_int()
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    rc = ctypes.CDLL(None).sysctlbyname(
+        b"kern.memorystatus_vm_pressure_level", ctypes.byref(value),
+        ctypes.byref(size), None, 0,
+    )
+    return value.value if rc == 0 else 2
+
+
+def _directory() -> Path:
+    folder = assert_no_linklike_components(Path.home() / ".local/state/afs/qwen")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = folder.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError("Qwen worker requires a private directory owned by this user")
+    return folder
+
+
+def _settings() -> tuple[str, int]:
+    idle = int(os.getenv("AFS_QWEN_IDLE_SECONDS", "120"))
+    if not 1 <= idle <= 3600:
+        raise ValueError("AFS_QWEN_IDLE_SECONDS must be between 1 and 3600")
+    root = QwenRetrieval().root.resolve()
+    files = [Path(__file__), Path(__file__).with_name("qwen_retrieval.py")]
+    for model in (EMBEDDING, RERANKER):
+        files.extend(root / model / f for f in ("config.json", "tokenizer.json", "model.safetensors"))
+    signature = [sys.executable, os.getenv("AFS_QWEN_DEVICE", "auto"), idle]
+    for path in files:
+        info = path.stat()
+        signature.append((str(path), info.st_ino, info.st_size, info.st_mtime_ns))
+    return hashlib.sha256(json.dumps(signature).encode()).hexdigest(), idle
+
+
+def _send(conn, data):
+    line = json.dumps(data, allow_nan=False).encode() + b"\n"
+    if len(line) > MAX_BYTES:
+        raise ValueError("Oversized Qwen worker request")
+    conn.sendall(line)
+
+
+def _read(stream):
+    line = stream.readline(MAX_BYTES + 1)
+    if len(line) > MAX_BYTES or not line.endswith(b"\n"):
+        raise RuntimeError("Qwen worker closed or exceeded its message limit")
+    return json.loads(line)
+
+
+def _request(path, payload):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(120)
+        conn.connect(str(path))
+        _send(conn, payload)
+        with conn.makefile("rb") as stream:
+            return _read(stream)
+
+
+def _launch():
+    env = {
+        "HOME": str(Path.home()), "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+        "AFS_QWEN_ROOT": str(QwenRetrieval().root.resolve()),
+        "AFS_QWEN_DEVICE": os.getenv("AFS_QWEN_DEVICE", "auto"),
+        "AFS_QWEN_IDLE_SECONDS": os.getenv("AFS_QWEN_IDLE_SECONDS", "120"),
+    }
+    return subprocess.Popen(
+        [sys.executable, "-P", "-m", "afs.qwen_worker", "serve"],
+        env=env, cwd="/", start_new_session=True, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def _exchange(folder, request):
+    path = folder / "worker.sock"
+    # Serialize launch and use across short-lived AFS and Relay clients.
+    with index_file_lock(folder / "client.lock", timeout=35):
+        deadline = time.monotonic() + 15
+        child = None
+        while time.monotonic() < deadline:
+            if _pressure() != 1:
+                raise RuntimeError("Mac memory pressure prevents Qwen startup")
+            try:
+                response = _request(path, request)
+            except (FileNotFoundError, ConnectionRefusedError):
+                if child is None:
+                    child = _launch()
+                elif child.poll() is not None:
+                    raise RuntimeError("Local Qwen worker failed to start") from None
+            else:
+                if not response.get("restart"):
+                    return response
+            time.sleep(0.05)
+        raise RuntimeError("Timed out starting local Qwen worker")
+
+
+def rank_remote(query, candidates, limit):
+    try:
+        key, _ = _settings()
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"Missing local Qwen file: {exc.filename}") from exc
+    response = _exchange(_directory(), {
+        "key": key, "query": query, "limit": limit,
+        "docs": [[h.relative_path, h.text_preview, h.score] for h in candidates],
+    })
+    if "error" in response:
+        raise RuntimeError(response["error"])
+    return [
+        replace(candidates[i], score=score, signals={**candidates[i].signals, **signals})
+        for i, score, signals in response["results"]
+    ]
+
+
+def _check_critical():
+    if _pressure() == 4:
+        raise MemoryError("Mac memory pressure is critical")
+
+
+def _rank(model, data):
+    docs, query, limit = data["docs"], data["query"], data["limit"]
+    if not isinstance(query, str) or not 1 <= len(docs) <= 12 or not 1 <= limit <= 10:
+        raise ValueError("Invalid shortlist")
+    hits = [
+        HybridSearchHit(str(i), score, "", path, "", None, text, 0, 0, 0)
+        for i, (path, text, score) in enumerate(docs)
+    ]
+    ranked = model._rank_candidates(
+        query, hits, limit, indexed=False, check_pressure=_check_critical
+    )
+    return [[int(hit.doc_id), hit.score, hit.signals] for hit in ranked]
+
+
+def _handle(conn, model, key, count):
+    conn.settimeout(5)
+    with conn.makefile("rb") as stream:
+        data = _read(stream)
+    if data == "status":
+        status = {"running": True, "pid": os.getpid(), "completed": count}
+        if count:
+            status["mlx_active_bytes"] = model.reranker.mx.get_active_memory()
+        return status, False
+    if data == "stop":
+        return {"stopped": True}, True
+    if not isinstance(data, dict) or data.get("key") != key:
+        return {"restart": True}, True
+    if _pressure() != 1:
+        return {"error": "Qwen released due to Mac memory pressure"}, True
+    try:
+        results = _rank(model, data)
+        model.reranker.mx.clear_cache()
+        return {"results": results}, _pressure() != 1
+    except MemoryError:
+        return {"error": "Qwen released due to Mac memory pressure"}, True
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, ImportError, AttributeError):
+        return {"error": "Local Qwen inference failed. Check weights and device."}, True
+
+
+def _serve(folder, model, key, idle):
+    path = folder / "worker.sock"
+    with index_file_lock(folder / "server.lock", timeout=5), socket.socket(socket.AF_UNIX) as server:
+        if path.exists():
+            if not stat.S_ISSOCK(path.lstat().st_mode):
+                raise RuntimeError("Unexpected Qwen socket path")
+            path.unlink()
+        server.bind(str(path))
+        try:
+            path.chmod(0o600)
+            server.listen(4)
+            count = 0
+            deadline = time.monotonic() + idle
+            while (remaining := deadline - time.monotonic()) > 0 and _pressure() == 1:
+                server.settimeout(min(2, remaining))
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    try:
+                        response, retire = _handle(conn, model, key, count)
+                        if "results" in response:
+                            count += 1
+                            deadline = time.monotonic() + idle
+                        if retire:
+                            path.unlink(missing_ok=True)
+                        _send(conn, response)
+                        if retire:
+                            return
+                    except (OSError, ValueError, RuntimeError):
+                        if not path.exists():
+                            return
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def main():
+    folder = _directory()
+    if sys.argv[1:] == ["serve"]:
+        _serve(folder, QwenRetrieval(compact=True), *_settings())
+    elif sys.argv[1:] in (["status"], ["stop"]):
+        try:
+            print(json.dumps(_request(folder / "worker.sock", sys.argv[1])))
+        except (FileNotFoundError, ConnectionRefusedError):
+            print('{"running": false}')
+    else:
+        raise SystemExit("Use status or stop")
+
+
+if __name__ == "__main__":
+    main()

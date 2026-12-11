@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
+from collections.abc import Callable
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
@@ -40,7 +42,7 @@ def _device(mx):
 
 
 class _Encoder:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, *, compact: bool = False) -> None:
         for name in ("config.json", "model.safetensors", "tokenizer.json"):
             if not (folder / name).is_file():
                 raise RuntimeError(f"Missing local Qwen file: {folder / name}")
@@ -63,8 +65,9 @@ class _Encoder:
         self.tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
         with mx.stream(self.device):
             self.model = load_model(folder, lazy=True)
-            # Preserve the reference precision on both devices.
-            self.model.set_dtype(mx.float32)
+            # Keep CPU and one-shot inference at reference precision.
+            dtype = mx.float16 if compact and self.device == mx.gpu else mx.float32
+            self.model.set_dtype(dtype)
             mx.eval(self.model.parameters())
 
     def tokens(self, text: str) -> list[int]:
@@ -121,23 +124,24 @@ def rank_files(hits: list[HybridSearchHit], limit: int) -> list[HybridSearchHit]
 
 
 class QwenRetrieval:
-    """Load the original models lazily within one search."""
+    """Lazy local encoders, optionally retained by the shortlist worker."""
 
     _afs_embedding_provider = "local-qwen"
     _afs_embedding_model = EMBEDDING
     _afs_embedding_dimension = 1024
     _afs_embedding_query_instruction = QWEN3_QUERY_INSTRUCTION
 
-    def __init__(self) -> None:
+    def __init__(self, *, compact: bool = False) -> None:
+        self.compact = compact
         self.root = Path(os.getenv("AFS_QWEN_ROOT") or "~/models/qwen-retrieval").expanduser()
 
     @cached_property
     def embedding(self) -> _Encoder:
-        return _Encoder(self.root / EMBEDDING)
+        return _Encoder(self.root / EMBEDDING, compact=self.compact)
 
     @cached_property
     def reranker(self) -> _Encoder:
-        return _Encoder(self.root / RERANKER)
+        return _Encoder(self.root / RERANKER, compact=self.compact)
 
     def __call__(self, text: str) -> list[float]:
         return self.embedding.vector(text)
@@ -157,6 +161,21 @@ class QwenRetrieval:
         candidates = hits[:12] if ranked else rank_files(hits, 12)
         if not candidates:
             return []
+        # Full semantic search already owns an encoder for index/query vectors.
+        # Keep that path in-process to avoid loading a second embedding model.
+        if (
+            not indexed and sys.platform == "darwin"
+            and os.getenv("AFS_QWEN_WORKER", "1" if os.getenv("AFS_ROOT") else "0") == "1"
+        ):
+            from .qwen_worker import rank_remote
+
+            return rank_remote(query, candidates, limit)
+        return self._rank_candidates(query, candidates, limit, indexed=indexed)
+
+    def _rank_candidates(
+        self, query: str, candidates: list[HybridSearchHit], limit: int, *, indexed: bool,
+        check_pressure: Callable[[], None] | None = None,
+    ) -> list[HybridSearchHit]:
         vectors = None if indexed else self.query_vector(query)
         selected: list[tuple[float, HybridSearchHit]] = []
         for rank, hit in enumerate(candidates, 1):
@@ -164,6 +183,8 @@ class QwenRetrieval:
             signals["first_pass"] = {"rank": rank, "score": hit.score}
             score = hit.score
             if vectors is not None:
+                if check_pressure:
+                    check_pressure()
                 text = f"{hit.relative_path}\n{hit.text_preview}"
                 score = float(np.dot(vectors, self(text)))
                 if not math.isfinite(score):
@@ -183,6 +204,8 @@ class QwenRetrieval:
         results = []
         for position, (_, hit) in enumerate(shortlist[: max(6, limit)], 1):
             doc = f"{hit.relative_path}\n{hit.text_preview}"
+            if check_pressure:
+                check_pressure()
             relevance = self.reranker.relevance(query, doc)
             if not 0 <= relevance <= 1:
                 raise ValueError("Invalid Qwen relevance score")

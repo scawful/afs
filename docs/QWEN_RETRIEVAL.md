@@ -26,7 +26,24 @@ On Apple Silicon use the AFS environment with the `mlx` extra and tokenizers. Th
 - [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) produces 1,024-dimensional passage and instructed query vectors.
 - [Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B) scores pairs using the publisher's prompt and tied output weights.
 
-Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. Use the original weights. Quantized conversions do not work with this loader. Both models use float32 math. `AFS_QWEN_DEVICE=auto` uses the Mac GPU when MLX reports it available and otherwise uses CPU. Set `AFS_QWEN_DEVICE=cpu` to reserve GPU capacity or `AFS_QWEN_DEVICE=gpu` to require GPU support. Allow about 4.8 GB just for the two sets of in-memory weights, plus working memory.
+Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. Use the original weights. Quantized conversions do not work with this loader. The Mac worker uses float16 on GPU. One-shot and CPU inference use float32. `AFS_QWEN_DEVICE=auto` uses the Mac GPU when MLX reports it available and otherwise uses CPU. Set `AFS_QWEN_DEVICE=cpu` to reserve GPU capacity or `AFS_QWEN_DEVICE=gpu` to require GPU support. Allow about 2.4 GB for both sets of GPU worker weights or 4.8 GB at float32, plus working memory.
+
+## Mac shortlist worker
+
+The AFS launcher sets `AFS_ROOT`, which enables one local worker on macOS for nonempty Qwen shortlists. This covers `afs search --local-qwen`, `afs context packet --local-qwen`, weak matches routed to Qwen by `--auto`, and the corresponding Relay inspector modes. Files-only lookups never start it. Full semantic indexing and search use the caller's own models. A Python caller without `AFS_ROOT` can opt in with `AFS_QWEN_WORKER=1`.
+
+The client selects and filters files for each search. A private Unix socket under `~/.local/state/afs/qwen` carries the question, up to twelve relative paths, excerpts and first-pass scores. The worker returns ranks and scores, keeping the models in memory between requests. It has no network listener or disk cache of questions or answers. Each client still controls its own index. Requests run one at a time. Changes to model file identity, device, runtime or timeout retire the previous worker on the next request.
+
+By default, the process exits 120 seconds after the last completed search. Set `AFS_QWEN_IDLE_SECONDS` to an integer from 1 through 3600 in the invoking environment. The worker clears MLX scratch allocations after inference. It checks Mac memory pressure at least every two seconds while idle. A warning blocks startup and releases a resident worker when idle or after a request. Critical pressure interrupts processing between model calls. Automatic packet routing keeps file results when Qwen is unavailable. An explicit Qwen request reports an error instead of silently switching modes.
+
+To inspect or stop the worker from the AFS checkout using its MLX environment, run
+
+```sh
+PYTHONPATH=src .venv/bin/python -m afs.qwen_worker status
+PYTHONPATH=src .venv/bin/python -m afs.qwen_worker stop
+```
+
+Status does not extend the idle timer. For a one-shot reference comparison, prefix the search with `AFS_QWEN_WORKER=0`. Stop any resident worker first to avoid keeping two sets of weights in memory. Float16 scores may differ from float32 and can change close rankings.
 
 ## Inspect results
 

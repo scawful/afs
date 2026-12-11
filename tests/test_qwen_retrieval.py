@@ -10,6 +10,7 @@ from afs.search_service import ScopedSearchRequest, search_scoped
 
 @pytest.mark.parametrize("semantic", [False, True])
 def test_local_search_boundary_and_reuse(tmp_path, monkeypatch, semantic):
+    monkeypatch.setenv("AFS_QWEN_WORKER", "0")
     root = tmp_path / ".context"
     scaffold_v2(root)
     registry = ProjectRegistry(root)
@@ -35,7 +36,7 @@ def test_local_search_boundary_and_reuse(tmp_path, monkeypatch, semantic):
         raise AssertionError("provider discovery or external embedding attempted")
 
     class Encoder:
-        def __init__(self, folder):
+        def __init__(self, folder, *, compact=False):
             self.folder = folder
 
         def vector(self, text):
