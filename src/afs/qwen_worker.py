@@ -117,6 +117,8 @@ def _send(conn, data):
 
 def _read(stream):
     line = stream.readline(MAX_BYTES + 1)
+    if not line:
+        raise ConnectionResetError("Qwen worker retired before replying")
     if len(line) > MAX_BYTES or not line.endswith(b"\n"):
         raise RuntimeError("Qwen worker closed or exceeded its message limit")
     return json.loads(line)
@@ -154,11 +156,18 @@ def _exchange(folder, request):
         _wait_for_normal()
         deadline = time.monotonic() + 15
         child = None
+        retried = False
         while time.monotonic() < deadline:
             if _pressure() != 1:
                 raise RuntimeError("Mac memory pressure prevents Qwen startup")
             try:
                 response = _request(path, request)
+            except (ConnectionResetError, BrokenPipeError):
+                # The idle worker can retire between connect and the first read.
+                if retried:
+                    raise
+                retried = True
+                child = None
             except (FileNotFoundError, ConnectionRefusedError):
                 if child is None:
                     child = _launch()
@@ -310,7 +319,7 @@ def main():
     elif sys.argv[1:] in (["status"], ["stop"]):
         try:
             print(json.dumps(_request(folder / "worker.sock", sys.argv[1])))
-        except (FileNotFoundError, ConnectionRefusedError):
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
             print('{"running": false}')
     else:
         raise SystemExit("Use status or stop")

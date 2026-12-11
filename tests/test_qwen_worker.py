@@ -204,3 +204,20 @@ def test_ollama_offline_or_slow(monkeypatch, error, expected):
 
     monkeypatch.setattr(worker.http.client.HTTPConnection, "request", fail)
     assert worker._ollama_resident() is expected
+
+
+def test_retiring_worker_status_and_retry(monkeypatch, tmp_path, capsys):
+    import io
+
+    def retiring(*args):
+        return worker._read(io.BytesIO())
+
+    monkeypatch.setattr(worker, "_directory", lambda: tmp_path)
+    monkeypatch.setattr(worker.sys, "argv", ["worker", "status"])
+    monkeypatch.setattr(worker, "_request", retiring)
+    worker.main()
+    assert worker.json.loads(capsys.readouterr().out) == {"running": False}
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+    replies = iter([retiring, lambda: {"results": []}])
+    monkeypatch.setattr(worker, "_request", lambda *args: next(replies)())
+    assert worker._exchange(tmp_path, {}) == {"results": []}
