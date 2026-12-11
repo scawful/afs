@@ -158,7 +158,9 @@ def build_packet(
         tree.mkdir()
         docs = _snapshot(root, tree, config, roots or [])
         engine = HybridSearchEngine(Path(folder) / "index")
-        build = engine.build([HybridSource(tree, "common")], chunk_tokens=120, chunk_overlap=24)
+        build = engine.build(
+            [HybridSource(tree, "common", identity_root=root)], chunk_tokens=120, chunk_overlap=24
+        )
         if build.errors or build.capped_sources:
             raise RuntimeError("Incomplete source index. Check paths or narrow --source.")
         terms = _concepts(query)

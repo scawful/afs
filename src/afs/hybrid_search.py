@@ -129,6 +129,8 @@ class HybridSource:
     max_files: int | None = None
     excluded_roots: tuple[Path, ...] = ()
     policy: SourcePolicy = field(default_factory=SourcePolicy)
+    # Snapshots can retain the original root for deterministic document IDs.
+    identity_root: Path | None = None
 
     def __post_init__(self) -> None:
         if not self.scope_id.strip():
@@ -1376,6 +1378,7 @@ def _dedupe(values: Iterable[str]) -> list[str]:
 
 
 def _document_id(source: HybridSource, root: Path, rel: str, chunk_index: int) -> str:
+    root = source.identity_root or root
     identity = f"{source.scope_id}\0{source.project_id or ''}\0{root}\0{rel}\0{chunk_index}"
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 

@@ -82,3 +82,11 @@ def test_parser_and_explicit_reranking(repo, monkeypatch):
     packet = build_packet(repo, "markdown tasks", AFSConfig(), qwen=True, budget=512)
     assert seen and all(p.startswith("src/") for p in seen)
     assert len(packet["packet"]) <= 512
+
+
+def test_temp_directory_does_not_break_ties(repo):
+    for name in ("apple", "pear", "mango", "grape", "fig"):
+        (repo / f"src/{name}.py").write_text("samewords identical")
+    subprocess.run(["git", "-C", str(repo), "add", "src"], check=True)
+    packets = [build_packet(repo, "samewords", AFSConfig())["packet"] for _ in range(3)]
+    assert len(set(packets)) == 1
