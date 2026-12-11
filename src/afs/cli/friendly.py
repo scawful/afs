@@ -898,7 +898,7 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     search.add_argument(
         "--local-qwen",
         action="store_true",
-        help="Rerank scoped matches offline with Qwen3 on Mac CPU. Add --semantic "
+        help="Rerank scoped matches offline with Qwen3 on the Mac. Add --semantic "
         "to build a separate full vector index (expensive). Limit 1 to 10.",
     )
     search.add_argument(
