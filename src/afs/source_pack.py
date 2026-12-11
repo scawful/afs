@@ -54,6 +54,8 @@ def _snapshot(root: Path, dest: Path, config: AFSConfig, roots: list[str]) -> se
         roots = _paths(roots)
     else:
         profile = assert_no_linklike_components(root / "docs/local-context.json", boundary=root)
+        if not profile.exists():
+            profile = assert_no_linklike_components(root / "Docs/local-context.json", boundary=root)
         if not profile.is_file() or profile.stat().st_size > 16384:
             raise ValueError("Provide --source or create docs/local-context.json")
         spec = json.loads(profile.read_text(encoding="utf-8"))
@@ -86,7 +88,19 @@ def _snapshot(root: Path, dest: Path, config: AFSConfig, roots: list[str]) -> se
         if (
             not rel
             or any(c in rel for c in "\n\r\t")
-            or any(v.startswith(".") or v.lower() in SKIP for v in part.parts)
+            or any(
+                v.startswith(".")
+                or (
+                    v.lower() in SKIP
+                    and not (
+                        i == 1
+                        and part.parts[:2] == ("Scripts", "Build")
+                        and any(Path(r).is_relative_to("Scripts/Build") for r in roots)
+                        and part.suffix == ".py"
+                    )
+                )
+                for i, v in enumerate(part.parts)
+            )
         ):
             continue
         reference = rel in docs and part.suffix.lower() == ".md"
@@ -145,6 +159,7 @@ def build_packet(
     *,
     roots: list[str] | None = None,
     qwen: bool = False,
+    auto: bool = False,
     budget: int = 3600,
     limit: int = 5,
 ) -> dict[str, Any]:
@@ -196,8 +211,31 @@ def build_packet(
             and (not terms or terms & _concepts(h.text_preview))
         ]
         code = [h for h in ranked if h.relative_path not in docs]
-        if qwen:
-            code = QwenRetrieval().rank(query, code, limit, indexed=False, ranked=True)
+        matched = (
+            len(terms & _concepts(Path(code[0].relative_path).stem + " " + code[0].text_preview))
+            if code
+            else 0
+        )
+        weak = bool(terms) and matched * 3 < len(terms) * 2
+        mode = "files"
+        reason = "explicit-files"
+        if auto:
+            reason = (
+                "no-candidates"
+                if not code
+                else "single-candidate"
+                if len(code) == 1
+                else "strong-file-match"
+            )
+        if qwen or (auto and weak and len(code) > 1):
+            try:
+                code = QwenRetrieval().rank(query, code, limit, indexed=False, ranked=True)
+                mode = "local-qwen"
+                reason = "explicit-qwen" if qwen else "weak-file-match"
+            except (OSError, RuntimeError, ValueError, ImportError):
+                if not auto or qwen:
+                    raise
+                reason = "qwen-unavailable-kept-files"
         picks = code[:limit]
         if refs and (limit > 1 or not picks):
             picks = picks[: limit - 1] + refs[:1]
@@ -255,7 +293,14 @@ def build_packet(
             sections.append("No matching evidence in the selected files.")
         return {
             "project": root.name,
-            "mode": "local-qwen" if qwen else "files",
+            "mode": mode,
+            "routing": {
+                "reason": reason,
+                "candidate_files": len(best),
+                "matched_terms": matched,
+                "query_terms": len(terms),
+                "external_requests": False,
+            },
             "indexed": build.indexed_files,
             "entries": entries,
             "packet": "\n\n".join(sections),
@@ -272,6 +317,7 @@ def packet_command(args: argparse.Namespace) -> int:
         manager.config,
         roots=args.source,
         qwen=args.local_qwen,
+        auto=args.auto,
         budget=args.chars,
         limit=args.limit,
     )

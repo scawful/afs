@@ -98,3 +98,37 @@ def test_long_file_selects_evidence_before_truncation(repo):
     packet = build_packet(repo, "revoke task share owner", AFSConfig(), roots=["src"], budget=512)
     assert "def revoke_task_share(owner)" in packet["packet"]
     assert len(packet["packet"]) <= 512
+
+
+def test_auto_reranks_only_weak_matches(repo, monkeypatch):
+    calls = []
+
+    def broken(self, query, hits, limit, **kwargs):
+        calls.append(query)
+        raise RuntimeError("offline weights unavailable")
+
+    monkeypatch.setattr("afs.qwen_retrieval.QwenRetrieval.rank", broken)
+    strong = build_packet(repo, "markdown tasks", AFSConfig(), auto=True)
+    assert strong["mode"] == "files" and not calls
+    weak = build_packet(
+        repo,
+        "markdown tasks toggle shopping overdue timezone reminder badge",
+        AFSConfig(),
+        auto=True,
+    )
+    assert weak["routing"]["reason"] == "qwen-unavailable-kept-files"
+    assert weak["entries"] and len(calls) == 1
+    with pytest.raises(RuntimeError):
+        build_packet(repo, "markdown tasks", AFSConfig(), qwen=True)
+    assert not build_packet(repo, "nonsensicalxyz", AFSConfig(), auto=True)["entries"]
+    assert len(calls) == 2
+
+
+def test_explicit_build_script_scope_not_generated_tree(repo):
+    for rel in ("Scripts/Build/local_ci.py", "build/cache.py", "Scripts/Build/build/other.py"):
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("def materialize_workspace(): pass\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    d = build_packet(repo, "materialize workspace", AFSConfig(), roots=["Scripts/Build", "build"])
+    assert [e["path"] for e in d["entries"]] == ["Scripts/Build/local_ci.py"]
