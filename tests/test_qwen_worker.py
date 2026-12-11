@@ -34,6 +34,7 @@ def test_worker_keeps_paths_and_existing_signals_local(monkeypatch):
 
 @pytest.mark.parametrize("level", [2, 4])
 def test_pressure_prevents_start(monkeypatch, tmp_path, level):
+    monkeypatch.setattr(worker, "_ollama_resident", lambda: False)
     monkeypatch.setattr(worker, "_pressure", lambda: level)
     monkeypatch.setattr(worker, "_launch", lambda: pytest.fail("started under pressure"))
     with pytest.raises(RuntimeError, match="pressure"):
@@ -56,6 +57,7 @@ def test_socket_lifecycle(tmp_path, monkeypatch, reason):
     monkeypatch.chdir(tmp_path)
     folder = worker.Path(".")
     path = folder / "worker.sock"
+    monkeypatch.setattr(worker, "_ollama_resident", lambda: False)
     level = [1]
     monkeypatch.setattr(worker, "_pressure", lambda: level[0])
     model = QwenRetrieval()
@@ -128,3 +130,77 @@ def test_worker_refuses_shared_directory(monkeypatch, tmp_path):
     directory.chmod(0o755)
     with pytest.raises(RuntimeError, match="private directory"):
         worker._directory()
+
+
+@pytest.mark.parametrize("resident", [True, None, False])
+def test_idle_policy_yields_only_embedding_then_exits(resident):
+    model = QwenRetrieval()
+    clears = []
+    model.__dict__["embedding"] = SimpleNamespace(mx=SimpleNamespace(clear_cache=lambda: clears.append(1)))
+    model.__dict__["reranker"] = object()
+    assert worker._idle_policy(model, 1, 120, resident) > 0
+    assert "embedding" in vars(model)
+    assert worker._idle_policy(model, 7, 120, resident) > 0
+    assert "reranker" in vars(model)
+    assert ("embedding" in vars(model)) == (resident is False)
+    assert (worker._idle_policy(model, 20, 120, resident) <= 0) == (resident is not False)
+    assert clears == ([] if resident is False else [1])
+    assert worker._idle_policy(model, 4, 4, resident) <= 0
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    (b'{"models":[]}', False), (b'{"models":[{"name":"gemma3:4b"}]}', True),
+    (b'{"models":1}', None), (b'not json', None),
+])
+def test_ollama_probe_is_read_only(monkeypatch, payload, expected):
+    calls = []
+    def connect(host, port, timeout):
+        assert (host, port) == ("127.0.0.1", 11434)
+        assert timeout <= 0.2
+        return SimpleNamespace(
+            request=lambda *args: calls.append(args),
+            getresponse=lambda: SimpleNamespace(status=200, read=lambda size: payload[:size]),
+            close=lambda: calls.append("closed"),
+        )
+    monkeypatch.setattr(worker.http.client, "HTTPConnection", connect)
+    assert worker._ollama_resident() is expected
+    assert calls == [("GET", "/api/ps"), "closed"]
+
+
+def test_warning_recovery_and_critical_cutoff(monkeypatch):
+    monkeypatch.setattr(worker, "_ollama_resident", lambda: True)
+    levels = iter([2, 1, 2, 4])
+    monkeypatch.setattr(worker, "_pressure", lambda: next(levels))
+    worker._wait_for_normal()
+    with pytest.raises(RuntimeError, match="pressure"):
+        worker._wait_for_normal()
+
+
+def test_warning_drops_embedding_before_rerank(monkeypatch):
+    monkeypatch.setattr(worker, "_pressure", lambda: 2)
+    model = QwenRetrieval()
+    events = []
+    model.__dict__["embedding"] = SimpleNamespace(
+        vector=lambda _: [1.0], mx=SimpleNamespace(clear_cache=lambda: events.append("released")),
+    )
+
+    def score(q, d):
+        assert "embedding" not in vars(model)
+        events.append("reranked")
+        return 0.75
+
+    model.__dict__["reranker"] = SimpleNamespace(relevance=score)
+    result = worker._rank(model, {"docs": [["p", "body", 1]], "query": "q", "limit": 1}, shared=True)
+    assert result[0][2]["qwen_reranker"]["score"] == 0.75
+    assert events == ["released", "reranked"]
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    (ConnectionRefusedError, False), (TimeoutError, None),
+])
+def test_ollama_offline_or_slow(monkeypatch, error, expected):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(worker.http.client.HTTPConnection, "request", fail)
+    assert worker._ollama_resident() is expected

@@ -178,6 +178,7 @@ class QwenRetrieval:
     def _rank_candidates(
         self, query: str, candidates: list[HybridSearchHit], limit: int, *, indexed: bool,
         check_pressure: Callable[[], None] | None = None,
+        before_rerank: Callable[[], None] | None = None,
     ) -> list[HybridSearchHit]:
         vectors = None if indexed else self.query_vector(query)
         selected: list[tuple[float, HybridSearchHit]] = []
@@ -204,6 +205,8 @@ class QwenRetrieval:
             lexical_rank = hit.signals["first_pass"]["rank"]
             shortlist.append((1 / (4 + position) + 1 / (4 + lexical_rank), hit))
         shortlist.sort(key=lambda pair: -pair[0])
+        if before_rerank:
+            before_rerank()
         results = []
         for position, (_, hit) in enumerate(shortlist[: max(6, limit)], 1):
             doc = f"{hit.relative_path}\n{hit.text_preview}"

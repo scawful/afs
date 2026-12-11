@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import http.client
 import json
 import os
 import socket
@@ -20,6 +21,56 @@ from .path_safety import assert_no_linklike_components
 from .qwen_retrieval import EMBEDDING, RERANKER, QwenRetrieval
 
 MAX_BYTES = 1024 * 1024
+SHARED_IDLE = 20
+EMBEDDING_IDLE = 6
+
+
+def _ollama_resident() -> bool | None:
+    """Read only local runtime metadata. Never follow redirects or send queries."""
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=0.15)
+    try:
+        conn.request("GET", "/api/ps")
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        models = json.loads(response.read(65536))["models"]
+        return bool(models) if isinstance(models, list) else None
+    except ConnectionRefusedError:
+        return False
+    except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
+        return None
+    finally:
+        conn.close()
+
+
+def _drop_embedding(model):
+    encoder = model.__dict__.pop("embedding", None)
+    if encoder is not None:
+        mx = encoder.mx
+        del encoder
+        mx.clear_cache()
+
+
+def _idle_policy(model, elapsed, idle, resident):
+    """Retain a short burst window, then yield memory to local generation."""
+    if resident is not False:
+        idle = min(idle, SHARED_IDLE)
+        if elapsed >= EMBEDDING_IDLE:
+            _drop_embedding(model)
+    return idle - elapsed
+
+
+def _wait_for_normal():
+    # A load spike can clear between Ollama startup and the first search.
+    # Never start under warning or delay a critical-pressure response.
+    level = _pressure()
+    if level == 2 and _ollama_resident() is True:
+        deadline = time.monotonic() + 3
+        while level == 2 and time.monotonic() < deadline:
+            time.sleep(0.15)
+            level = _pressure()
+    if level != 1:
+        raise RuntimeError("Mac memory pressure prevents Qwen startup")
 
 
 def _pressure() -> int:
@@ -100,6 +151,7 @@ def _exchange(folder, request):
     path = folder / "worker.sock"
     # Serialize launch and use across short-lived AFS and Relay clients.
     with index_file_lock(folder / "client.lock", timeout=35):
+        _wait_for_normal()
         deadline = time.monotonic() + 15
         child = None
         while time.monotonic() < deadline:
@@ -141,7 +193,7 @@ def _check_critical():
         raise MemoryError("Mac memory pressure is critical")
 
 
-def _rank(model, data):
+def _rank(model, data, *, shared=False):
     docs, query, limit = data["docs"], data["query"], data["limit"]
     if not isinstance(query, str) or not 1 <= len(docs) <= 12 or not 1 <= limit <= 10:
         raise ValueError("Invalid shortlist")
@@ -149,18 +201,31 @@ def _rank(model, data):
         HybridSearchHit(str(i), score, "", path, "", None, text, 0, 0, 0)
         for i, (path, text, score) in enumerate(docs)
     ]
+
+    def release_if_needed():
+        # All dot products are complete. No vectors are needed by the reranker.
+        if shared and _pressure() != 1:
+            _drop_embedding(model)
+
     ranked = model._rank_candidates(
-        query, hits, limit, indexed=False, check_pressure=_check_critical
+        query, hits, limit, indexed=False, check_pressure=_check_critical,
+        before_rerank=release_if_needed,
     )
     return [[int(hit.doc_id), hit.score, hit.signals] for hit in ranked]
 
 
-def _handle(conn, model, key, count):
+def _handle(conn, model, key, count, resident, idle):
     conn.settimeout(5)
     with conn.makefile("rb") as stream:
         data = _read(stream)
     if data == "status":
         status = {"running": True, "pid": os.getpid(), "completed": count}
+        status.update(
+            ollama_resident=resident,
+            idle_seconds=min(idle, SHARED_IDLE) if resident is not False else idle,
+            embedding_loaded="embedding" in model.__dict__,
+            reranker_loaded="reranker" in model.__dict__,
+        )
         if count:
             status["mlx_active_bytes"] = model.reranker.mx.get_active_memory()
         return status, False
@@ -171,7 +236,10 @@ def _handle(conn, model, key, count):
     if _pressure() != 1:
         return {"error": "Qwen released due to Mac memory pressure"}, True
     try:
-        results = _rank(model, data)
+        shared = resident is not False
+        results = _rank(model, data, shared=shared)
+        if shared and _pressure() != 1:
+            _drop_embedding(model)
         model.reranker.mx.clear_cache()
         # A warning can reflect scratch allocations that were just freed.
         # Check again on the next idle tick, or before accepting more work.
@@ -194,21 +262,35 @@ def _serve(folder, model, key, idle):
             path.chmod(0o600)
             server.listen(4)
             count = 0
-            deadline = time.monotonic() + idle
-            while (remaining := deadline - time.monotonic()) > 0:
-                server.settimeout(min(2, remaining))
+            last_use = time.monotonic()
+            next_poll = 0.0
+            resident = None
+            while True:
+                now = time.monotonic()
+                if now >= next_poll:
+                    if _pressure() != 1:
+                        return
+                    resident = _ollama_resident()
+                    next_poll = time.monotonic() + 2
+                now = time.monotonic()
+                remaining = _idle_policy(model, now - last_use, idle, resident)
+                if remaining <= 0:
+                    return
+                server.settimeout(min(remaining, max(0.001, next_poll - now)))
                 try:
                     conn, _ = server.accept()
                 except TimeoutError:
-                    if _pressure() != 1:
-                        return
                     continue
                 with conn:
                     try:
-                        response, retire = _handle(conn, model, key, count)
+                        response, retire = _handle(conn, model, key, count, resident, idle)
                         if "results" in response:
                             count += 1
-                            deadline = time.monotonic() + idle
+                            last_use = time.monotonic()
+                            # Refresh even in a continuous burst of requests.
+                            if last_use >= next_poll:
+                                resident = _ollama_resident()
+                                next_poll = last_use + 2
                         if retire:
                             path.unlink(missing_ok=True)
                         _send(conn, response)
