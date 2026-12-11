@@ -156,3 +156,16 @@ def test_incremental_packet_reconciles_edits_and_policy(repo, tmp_path):
         "Extractor" not in e["path"] and "other.py" not in e["path"] for e in final["entries"]
     )
     assert next(cache.glob("*/*.sqlite3")).stat().st_mode & 0o077 == 0
+
+
+def test_unsupported_version_rejected(repo, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    cache = tmp_path / "cache"
+    build_packet(repo, "markdown tasks", AFSConfig(), cache=cache)
+    db_path = next(cache.glob("*/*.sqlite3"))
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.execute("PRAGMA user_version=9")
+    with pytest.raises(ValueError, match="Unsupported packet index version"):
+        build_packet(repo, "markdown tasks", AFSConfig(), cache=cache)

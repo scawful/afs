@@ -27,7 +27,10 @@ def update(
     with index_file_lock(lock), closing(sqlite3.connect(path)) as db, db:
         path.chmod(0o600)
         db.row_factory = sqlite3.Row
-        if not db.execute("PRAGMA user_version").fetchone()[0]:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version not in (0, 1):
+            raise ValueError("Unsupported packet index version")
+        if version == 0:
             hs._create_schema(db)
             db.executescript("""
                 CREATE INDEX by_path ON documents(relative_path);
