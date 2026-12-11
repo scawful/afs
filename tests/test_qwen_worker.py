@@ -221,3 +221,28 @@ def test_retiring_worker_status_and_retry(monkeypatch, tmp_path, capsys):
     replies = iter([retiring, lambda: {"results": []}])
     monkeypatch.setattr(worker, "_request", lambda *args: next(replies)())
     assert worker._exchange(tmp_path, {}) == {"results": []}
+
+
+def test_precision_selection_requires_both_models(monkeypatch, tmp_path):
+    home = tmp_path.resolve()
+    monkeypatch.setattr(worker.Path, "home", lambda: home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AFS_QWEN_ROOT", raising=False)
+    assert worker._worker_root() == home / "models/qwen-retrieval"
+    for name in (worker.EMBEDDING, worker.RERANKER):
+        folder = home / "models/qwen-retrieval-int8" / name
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text(worker.json.dumps({"quantization": worker.MLX_INT8}))
+        for file in ("tokenizer.json", "model.safetensors"):
+            (folder / file).touch()
+        if name == worker.EMBEDDING:
+            with pytest.raises(ValueError, match="Missing"):
+                worker._select("int8")
+            assert worker._worker_root() == home / "models/qwen-retrieval"
+    worker._select("int8")
+    assert worker._worker_root() == home / "models/qwen-retrieval-int8"
+    assert QwenRetrieval().root == home / "models/qwen-retrieval"
+    monkeypatch.setenv("AFS_QWEN_ROOT", str(home / "custom"))
+    assert worker._worker_root() == home / "custom"
+    with pytest.raises(ValueError, match="precision"):
+        worker._select("int4")

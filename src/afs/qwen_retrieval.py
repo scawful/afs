@@ -41,6 +41,9 @@ def _device(mx):
     return mx.cpu
 
 
+MLX_INT8 = {"bits": 8, "group_size": 64, "mode": "affine"}
+
+
 class _Encoder:
     def __init__(self, folder: Path, *, compact: bool = False) -> None:
         for name in ("config.json", "model.safetensors", "tokenizer.json"):
@@ -50,10 +53,13 @@ class _Encoder:
         if (
             config.get("model_type") != "qwen3"
             or not config.get("tie_word_embeddings")
-            or config.get("quantization")
+            or config.get("quantization_config")
+            or (config.get("quantization") is not None and (
+                not compact or config["quantization"] != MLX_INT8
+            ))
             or config.get("hidden_size") != 1024
         ):
-            raise ValueError(f"Expected the original tied Qwen3 0.6B weights in {folder}")
+            raise ValueError(f"Expected supported tied Qwen3 0.6B weights in {folder}")
         try:
             import mlx.core as mx
             from mlx_embeddings.utils import load_model
@@ -70,6 +76,9 @@ class _Encoder:
             self.model = load_model(folder, lazy=True)
             # Keep CPU and one-shot inference at reference precision.
             dtype = mx.float16 if compact and self.device == mx.gpu else mx.float32
+            self.precision = "int8" if config.get("quantization") else (
+                "float16" if dtype == mx.float16 else "float32"
+            )
             self.model.set_dtype(dtype)
             mx.eval(self.model.parameters())
 

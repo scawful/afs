@@ -158,3 +158,19 @@ def test_device_selection(monkeypatch):
     monkeypatch.setenv("AFS_QWEN_DEVICE", "cuda")
     with pytest.raises(ValueError, match="AFS_QWEN_DEVICE"):
         _device(mx)
+
+
+@pytest.mark.parametrize(("compact", "bits"), [(False, 8), (True, 4)])
+def test_int8_is_scoped_to_compact_worker(tmp_path, compact, bits):
+    import json
+
+    from afs.qwen_retrieval import _Encoder
+
+    for name in ("model.safetensors", "tokenizer.json"):
+        (tmp_path / name).touch()
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "qwen3", "hidden_size": 1024, "tie_word_embeddings": True,
+        "quantization": {"bits": bits, "group_size": 64, "mode": "affine"},
+    }))
+    with pytest.raises(ValueError, match="supported"):
+        _Encoder(tmp_path, compact=compact)

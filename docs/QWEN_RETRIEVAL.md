@@ -26,7 +26,24 @@ On Apple Silicon use the AFS environment with the `mlx` extra and tokenizers. Th
 - [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) produces 1,024-dimensional passage and instructed query vectors.
 - [Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B) scores pairs using the publisher's prompt and tied output weights.
 
-Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. Use the original weights. Quantized conversions do not work with this loader. The Mac worker uses float16 on GPU. One-shot and CPU inference use float32. `AFS_QWEN_DEVICE=auto` uses the Mac GPU when MLX reports it available and otherwise uses CPU. Set `AFS_QWEN_DEVICE=cpu` to reserve GPU capacity or `AFS_QWEN_DEVICE=gpu` to require GPU support. Allow about 2.4 GB for both sets of GPU worker weights or 4.8 GB at float32, plus working memory.
+Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. The original pair runs in float16 on the Mac GPU worker and float32 for CPU and one-shot inference. The optional int8 pair is specific to the shortlist worker. `AFS_QWEN_DEVICE=auto` uses the Mac GPU when MLX reports it available and otherwise uses CPU. Set `AFS_QWEN_DEVICE=cpu` to reserve GPU capacity or `AFS_QWEN_DEVICE=gpu` to require GPU support. Allow about 2.4 GB for both sets of GPU worker weights or 4.8 GB at float32, plus working memory.
+
+## Optional 8-bit shortlist weights
+
+From the AFS source checkout with the MLX environment, run the converter once. It reads the original pair, applies MLX affine 8-bit quantization with groups of 64, and writes a separate pair to `~/models/qwen-retrieval-int8`. It refuses to overwrite an existing output directory. The converter checks all 197 matrices per model including token embeddings, reloads the files, and writes SHA-256 digests to `manifest.json`. Allow about 1.27 GB for the pair on disk.
+
+```sh
+PYTHONPATH=src .venv/bin/python scripts/convert_local_qwen.py
+```
+
+From the runtime checkout use one of the following commands to choose the precision for subsequent AFS and Relay shortlist searches.
+
+```sh
+PYTHONPATH=src .venv/bin/python -m afs.qwen_worker precision int8
+PYTHONPATH=src .venv/bin/python -m afs.qwen_worker precision float16
+```
+
+The default is float16. The preference lives under the private worker directory and takes effect on the next shortlist request. A changed model root rotates the worker. `AFS_QWEN_ROOT` overrides the preference for that client. Keep it pointed at original weights for full semantic indexing. Changing the worker preference leaves full-vector indexes and one-shot inference on their original weights. Use worker status after a search to verify the loaded precision.
 
 ## Mac shortlist worker
 

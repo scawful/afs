@@ -16,9 +16,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from .hybrid_search import HybridSearchHit
-from .index_storage import index_file_lock
+from .index_storage import atomic_write_text, index_file_lock
 from .path_safety import assert_no_linklike_components
-from .qwen_retrieval import EMBEDDING, RERANKER, QwenRetrieval
+from .qwen_retrieval import EMBEDDING, MLX_INT8, RERANKER, QwenRetrieval
 
 MAX_BYTES = 1024 * 1024
 SHARED_IDLE = 20
@@ -93,11 +93,45 @@ def _directory() -> Path:
     return folder
 
 
+def _pair(precision: str) -> Path:
+    if precision not in {"float16", "int8"}:
+        raise ValueError("Qwen worker precision must be float16 or int8")
+    return Path.home() / "models" / (
+        "qwen-retrieval-int8" if precision == "int8" else "qwen-retrieval"
+    )
+
+
+def _worker_root() -> Path:
+    # Relay uses a clean environment. The shared preference affects shortlists
+    # only, never the embedding provider for persistent full-vector indexes.
+    if os.getenv("AFS_QWEN_ROOT"):
+        return QwenRetrieval().root.resolve()
+    pref = assert_no_linklike_components(_directory() / "precision")
+    try:
+        precision = pref.read_text().strip()
+    except FileNotFoundError:
+        precision = "float16"
+    return _pair(precision).resolve()
+
+
+def _select(precision: str) -> None:
+    root = _pair(precision)
+    for name in (EMBEDDING, RERANKER):
+        folder = root / name
+        for file in ("config.json", "tokenizer.json", "model.safetensors"):
+            if not (folder / file).is_file():
+                raise ValueError(f"Missing Qwen model file: {folder / file}")
+        config = json.loads((folder / "config.json").read_text())
+        if config.get("quantization") != (MLX_INT8 if precision == "int8" else None):
+            raise ValueError(f"Unexpected precision in {folder}")
+    atomic_write_text(_directory() / "precision", precision + "\n")
+
+
 def _settings() -> tuple[str, int]:
     idle = int(os.getenv("AFS_QWEN_IDLE_SECONDS", "120"))
     if not 1 <= idle <= 3600:
         raise ValueError("AFS_QWEN_IDLE_SECONDS must be between 1 and 3600")
-    root = QwenRetrieval().root.resolve()
+    root = _worker_root()
     files = [Path(__file__), Path(__file__).with_name("qwen_retrieval.py")]
     for model in (EMBEDDING, RERANKER):
         files.extend(root / model / f for f in ("config.json", "tokenizer.json", "model.safetensors"))
@@ -138,7 +172,7 @@ def _launch():
         "HOME": str(Path.home()), "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
         "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
         "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-        "AFS_QWEN_ROOT": str(QwenRetrieval().root.resolve()),
+        "AFS_QWEN_ROOT": str(_worker_root()),
         "AFS_QWEN_DEVICE": os.getenv("AFS_QWEN_DEVICE", "auto"),
         "AFS_QWEN_IDLE_SECONDS": os.getenv("AFS_QWEN_IDLE_SECONDS", "120"),
     }
@@ -236,6 +270,7 @@ def _handle(conn, model, key, count, resident, idle):
             reranker_loaded="reranker" in model.__dict__,
         )
         if count:
+            status["precision"] = getattr(model.reranker, "precision", None)
             status["mlx_active_bytes"] = model.reranker.mx.get_active_memory()
         return status, False
     if data == "stop":
@@ -316,13 +351,16 @@ def main():
     folder = _directory()
     if sys.argv[1:] == ["serve"]:
         _serve(folder, QwenRetrieval(compact=True), *_settings())
+    elif len(sys.argv) == 3 and sys.argv[1] == "precision":
+        _select(sys.argv[2])
+        print(json.dumps({"preference": sys.argv[2], "effective_root": str(_worker_root())}))
     elif sys.argv[1:] in (["status"], ["stop"]):
         try:
             print(json.dumps(_request(folder / "worker.sock", sys.argv[1])))
         except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
             print('{"running": false}')
     else:
-        raise SystemExit("Use status or stop")
+        raise SystemExit("Use status, stop, or precision float16|int8")
 
 
 if __name__ == "__main__":
