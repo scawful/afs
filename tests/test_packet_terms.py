@@ -11,3 +11,11 @@ def test_queries_returns_expected_result():
 
 def test_concepts_returns_expected_set():
     assert _concepts("QueryClasses") == {"query", "class"}
+
+
+def test_plural_policy_matches_policy():
+    assert _concepts("policies") == _concepts("policy") == {"policy"}
+
+
+def test_plural_category_matches_category():
+    assert _concepts("categories") == _concepts("category") == {"category"}
