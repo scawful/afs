@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 'json)
+(require 'project)
 (require 'subr-x)
 
 (defgroup afs-emacs nil
@@ -79,6 +80,7 @@ When nil, no capture template is installed."
     ("Background agents" . afs-emacs-agents-status-open)
     ("Monitor background agents" . afs-emacs-agents-monitor)
     ("Prepare client payload" . afs-emacs-session-prepare-client-open)
+    ("Browse handoffs" . afs-emacs-handoff-open)
     ("Replay session" . afs-emacs-session-replay-open)
     ("Model chat" . afs-emacs-chat))
   "Command palette entries for `afs-emacs-dispatch`.")
@@ -116,12 +118,18 @@ When nil, no capture template is installed."
       (and (symbolp key) (alist-get (symbol-name key) alist nil nil #'equal))
       (and (stringp key) (alist-get (intern key) alist))))
 
+(defun afs-emacs--project-directory ()
+  "Resolve the current checkout before asking AFS to locate its context."
+  (let ((project (project-current nil)))
+    (expand-file-name (if project (project-root project) default-directory))))
+
 (defun afs-emacs--session-id-candidates ()
   "Return recent AFS session IDs for completion."
   (condition-case nil
       (let* ((raw (afs-emacs--run-command-capture
                    (expand-file-name afs-emacs-cli-script)
-                   "session" "replay" "list" "--limit" "20" "--json"))
+                   "session" "replay-list" "--path" (afs-emacs--project-directory)
+                   "--limit" "20" "--json"))
              (items (afs-emacs--json-parse-safe raw)))
         (delq nil
               (mapcar (lambda (entry)
@@ -179,6 +187,8 @@ When nil, no capture template is installed."
     (_
      (afs-emacs-command-mode)))
   (setq-local afs-emacs--rerender-fn refresh-fn)
+  ;; AFS shortcuts belong only to this output, even in shared Text and Org modes.
+  (use-local-map (make-composed-keymap (make-sparse-keymap) (current-local-map)))
   (local-set-key (kbd "g") #'afs-emacs-refresh-buffer)
   (local-set-key (kbd "q") #'quit-window)
   (when (functionp setup-fn)
@@ -348,6 +358,51 @@ With prefix argument, prompt for SESSION-ID and monitor that session."
      :mode 'json
      :title (format "AFS Prepare Client (%s)" client))))
 
+(defun afs-emacs-handoff-open (&optional directory)
+  "Browse current records and recent handoffs in the project's AFS context.
+With a prefix argument, choose DIRECTORY explicitly, including nested contexts."
+  (interactive (list (when current-prefix-arg (read-directory-name "AFS directory: " nil nil t))))
+  (let* ((path (if directory (expand-file-name directory) (afs-emacs--project-directory)))
+         (script (expand-file-name afs-emacs-cli-script))
+         (brief (afs-emacs--json-parse-safe
+                 (afs-emacs--run-command-capture
+                  script "session" "bootstrap" "--short" "--path" path "--json")))
+         (context (afs-emacs--alist-value brief 'context_path))
+         (scope (afs-emacs--alist-value brief 'scope_id))
+         (choices nil))
+    (unless (and context scope)
+      (user-error "AFS could not resolve a context for %s" path))
+    (dolist (root (afs-emacs--alist-value brief 'scratchpad_roots))
+      (dolist (name '("CURRENT.md" "agent_handoff.md" "inbox.md" "state.md"))
+        (let ((file (expand-file-name name root)))
+          (when (file-readable-p file)
+            (push (cons (file-relative-name file context) file) choices)))))
+    (dolist (record (afs-emacs--json-parse-safe
+                     (afs-emacs--run-command-capture
+                      script "handoff" "list" "--path" path "--limit" "20" "--json")))
+      (let ((id (afs-emacs--alist-value record 'revision_id)))
+        (when id
+          (push (cons (format "%s  %s  %s  %s  [%s]"
+                              (afs-emacs--alist-value record 'timestamp)
+                              (if (afs-emacs--alist-value record 'closed) "closed" "open")
+                              (afs-emacs--alist-value record 'agent_name)
+                              (afs-emacs--alist-value record 'title) id)
+                      record)
+                choices))))
+    (unless choices
+      (user-error "No handoffs or current records in %s (%s)" context scope))
+    (setq choices (nreverse choices))
+    (let* ((prompt (format "Handoff in %s (%s): " (abbreviate-file-name context) scope))
+           (choice (completing-read prompt choices nil t nil nil (caar choices)))
+           (selection (cdr (assoc choice choices))))
+      (if (stringp selection)
+          (view-file selection)
+        (let ((id (afs-emacs--alist-value selection 'revision_id)))
+          (afs-emacs--show-command-output
+           (format "*AFS Handoff: %s*" id)
+           (list "handoff" "read" id "--path" path)
+           :title "AFS Handoff"))))))
+
 (defun afs-emacs-session-replay-open (&optional session-id)
   "Render `afs session replay --json` for SESSION-ID."
   (interactive
@@ -358,7 +413,8 @@ With prefix argument, prompt for SESSION-ID and monitor that session."
         (user-error "Session id is required for replay")
       (afs-emacs--show-command-output
        (format "*AFS Replay: %s*" session-id)
-       (list "session" "replay" "--session-id" session-id "--json")
+       (list "session" "replay" "--session-id" session-id
+             "--path" (afs-emacs--project-directory) "--json")
        :mode 'json
        :title (format "AFS Session Replay (%s)" session-id)))))
 
