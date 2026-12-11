@@ -335,28 +335,58 @@ With prefix argument, prompt for SESSION-ID and monitor that session."
     (unless (string-empty-p (or session-id ""))
       (list "--session-id" session-id)))))
 
+(defun afs-emacs--prepare-client-async (client directory args)
+  "Run full AFS preparation with ARGS for CLIENT without blocking Emacs."
+  (let* ((buffer (get-buffer-create (format "*AFS Prepare: %s*" client)))
+         (script (expand-file-name afs-emacs-cli-script))
+         (refresh (lambda () (afs-emacs--prepare-client-async client directory args))))
+    (with-current-buffer buffer
+      (when (get-buffer-process buffer)
+        (user-error "AFS preparation already running in %s" default-directory))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (afs-emacs--prepare-buffer buffer 'text refresh nil)
+        (setq default-directory directory)
+        (setq-local header-line-format
+                    (list "Preparing full AFS context in " 'default-directory " …"))
+        (make-process
+         :name (format "afs-prepare-%s" client)
+         :buffer buffer :connection-type 'pipe :command (cons script args)
+         :sentinel
+         (lambda (process event)
+           (when (and (memq (process-status process) '(exit signal))
+                      (buffer-live-p (process-buffer process)))
+             (with-current-buffer (process-buffer process)
+               (let ((inhibit-read-only t))
+                 (unless (zerop (process-exit-status process))
+                   (goto-char (point-max))
+                   (insert "\nAFS preparation " event))
+                 (afs-emacs--prepare-buffer buffer 'json refresh nil)
+                 (goto-char (point-min)))))))))
+    (pop-to-buffer buffer)))
+
 (defun afs-emacs-session-prepare-client-open (client query task)
-  "Render `afs session prepare-client` for CLIENT with QUERY and TASK."
+  "Prepare a full payload asynchronously for CLIENT with QUERY and TASK."
   (interactive
    (list
     (completing-read "Client: " afs-emacs--known-clients nil t nil nil afs-emacs-default-client)
     (read-string "Query (optional): ")
     (read-string "Task (optional): ")))
-  (let ((model (if (member client afs-emacs--known-clients) client "generic")))
-    (afs-emacs--show-command-output
-     (format "*AFS Prepare: %s*" client)
+  (let ((model (if (member client afs-emacs--known-clients) client "generic"))
+        (directory (afs-emacs--project-directory)))
+    (afs-emacs--prepare-client-async
+     client directory
      (append
       (list "session" "prepare-client"
             "--client" client
             "--model" model
-            "--path" (expand-file-name default-directory)
+            "--path" directory
+            "--cwd" directory
             "--json")
       (unless (string-empty-p query)
         (list "--query" query))
       (unless (string-empty-p task)
-        (list "--task" task)))
-     :mode 'json
-     :title (format "AFS Prepare Client (%s)" client))))
+        (list "--task" task))))))
 
 (defun afs-emacs-handoff-open (&optional directory)
   "Browse current records and recent handoffs in the project's AFS context.
