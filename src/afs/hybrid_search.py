@@ -426,62 +426,21 @@ class HybridSearchEngine:
                 if text is None:
                     result.skipped += 1
                     continue
-                if _SECRET_CONTENT.search(text):
-                    result.skipped += 1
-                    result.denied.append(f"{path}: secret-like content denied")
-                    continue
-
-                chunks = _chunk_words(text, chunk_tokens, chunk_overlap)
-                if not chunks:
-                    result.skipped += 1
-                    continue
-                title = _title_for(relative_path, text)
-                symbols = " ".join(_extract_symbols(text))
-                project_terms = " ".join(
-                    _dedupe(
-                        [
-                            source.project_id or "",
-                            *(source.project_terms or ()),
-                            *Path(relative_path).parts,
-                        ]
-                    )
+                rows = _source_documents(
+                    source, root, path, relative_path, text, result,
+                    first_id=next_row_id, chunk_tokens=chunk_tokens, chunk_overlap=chunk_overlap,
                 )
-                file_had_row = False
                 embed_path_allowed = not _sensitivity_blocked(
                     path,
                     relative_path,
                     patterns=source.policy.never_embed,
                     prefixes=source.policy.sensitivity_prefixes,
                 )
-                for chunk_index, (line_start, line_end, chunk_text) in enumerate(chunks):
-                    doc_id = _document_id(source, root, relative_path, chunk_index)
-                    row_pos = len(documents)
-                    documents.append(
-                        _DocumentRow(
-                            row_id=next_row_id,
-                            doc_id=doc_id,
-                            source_path=str(path),
-                            relative_path=relative_path,
-                            scope_id=source.scope_id,
-                            project_id=source.project_id,
-                            title=title,
-                            body=chunk_text,
-                            symbols=symbols,
-                            project_terms=project_terms,
-                            text_preview=chunk_text[:1000].strip(),
-                            chunk_index=chunk_index,
-                            line_start=line_start,
-                            line_end=line_end,
-                            vector_row=None,
-                        )
-                    )
+                for row in rows:
                     if source.embed_allowed and embed_path_allowed and embed_fn is not None:
-                        pending_embeds.append((row_pos, path, chunk_index, chunk_text))
+                        pending_embeds.append((len(documents), path, row.chunk_index, row.body))
+                    documents.append(row)
                     next_row_id += 1
-                    result.chunks_written += 1
-                    file_had_row = True
-                if file_had_row:
-                    result.indexed_files += 1
 
         if embed_fn is not None and pending_embeds:
             has_batch = callable(getattr(embed_fn, "_afs_embed_batch", None))
@@ -799,44 +758,7 @@ class HybridSearchEngine:
                 connection.execute("PRAGMA synchronous=FULL")
                 _create_schema(connection)
                 for document in documents:
-                    connection.execute(
-                        """
-                        INSERT INTO documents (
-                            row_id, doc_id, source_path, relative_path, scope_id,
-                            project_id, title, body, symbols, project_terms,
-                            text_preview, chunk_index, line_start, line_end, vector_row
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            document.row_id,
-                            document.doc_id,
-                            document.source_path,
-                            document.relative_path,
-                            document.scope_id,
-                            document.project_id,
-                            document.title,
-                            document.body,
-                            document.symbols,
-                            document.project_terms,
-                            document.text_preview,
-                            document.chunk_index,
-                            document.line_start,
-                            document.line_end,
-                            document.vector_row,
-                        ),
-                    )
-                    connection.execute(
-                        "INSERT INTO documents_fts(rowid, body, title, path, symbols, project_terms) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (
-                            document.row_id,
-                            document.body,
-                            document.title,
-                            document.relative_path,
-                            document.symbols,
-                            document.project_terms,
-                        ),
-                    )
+                    _insert_document(connection, document)
                 connection.commit()
 
             dimension = collection.dimension or 0
@@ -973,6 +895,95 @@ class HybridSearchEngine:
                 )
             except OSError as exc:
                 result.errors.append(f"{generation}: generation cleanup failed ({exc})")
+
+
+def _source_documents(
+    source: HybridSource,
+    root: Path,
+    path: Path,
+    relative_path: str,
+    text: str,
+    result: HybridBuildResult,
+    *,
+    first_id: int,
+    chunk_tokens: int,
+    chunk_overlap: int,
+) -> Iterable[_DocumentRow]:
+    """Apply the same content exclusions and chunk identity to every index."""
+    if _SECRET_CONTENT.search(text):
+        result.skipped += 1
+        result.denied.append(f"{path}: secret-like content denied")
+        return
+    chunks = _chunk_words(text, chunk_tokens, chunk_overlap)
+    if not chunks:
+        result.skipped += 1
+        return
+    title = _title_for(relative_path, text)
+    symbols = " ".join(_extract_symbols(text))
+    project_terms = " ".join(
+        _dedupe([source.project_id or "", *(source.project_terms or ()), *Path(relative_path).parts])
+    )
+    result.indexed_files += 1
+    for index, (start, end, body) in enumerate(chunks):
+        result.chunks_written += 1
+        yield _DocumentRow(
+            row_id=first_id + index,
+            doc_id=_document_id(source, root, relative_path, index),
+            source_path=str(path),
+            relative_path=relative_path,
+            scope_id=source.scope_id,
+            project_id=source.project_id,
+            title=title,
+            body=body,
+            symbols=symbols,
+            project_terms=project_terms,
+            text_preview=body[:1000].strip(),
+            chunk_index=index,
+            line_start=start,
+            line_end=end,
+            vector_row=None,
+        )
+
+
+def _insert_document(connection: sqlite3.Connection, document: _DocumentRow) -> None:
+    connection.execute(
+        """
+        INSERT INTO documents (
+            row_id, doc_id, source_path, relative_path, scope_id,
+            project_id, title, body, symbols, project_terms,
+            text_preview, chunk_index, line_start, line_end, vector_row
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            document.row_id,
+            document.doc_id,
+            document.source_path,
+            document.relative_path,
+            document.scope_id,
+            document.project_id,
+            document.title,
+            document.body,
+            document.symbols,
+            document.project_terms,
+            document.text_preview,
+            document.chunk_index,
+            document.line_start,
+            document.line_end,
+            document.vector_row,
+        ),
+    )
+    connection.execute(
+        "INSERT INTO documents_fts(rowid, body, title, path, symbols, project_terms) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            document.row_id,
+            document.body,
+            document.title,
+            document.relative_path,
+            document.symbols,
+            document.project_terms,
+        ),
+    )
 
 
 def _create_schema(connection: sqlite3.Connection) -> None:

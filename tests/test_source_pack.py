@@ -195,3 +195,37 @@ def test_literal_git_scope(repo, tmp_path):
                           cache=tmp_path / "index")
     assert [entry["path"] for entry in result["entries"]] == ["src[1]/literal.py"]
     assert result["index"]["changed"] == 1
+
+
+def test_read_only_harness_uses_current_filtered_bytes(repo, tmp_path, monkeypatch):
+    from afs import packet_index
+
+    cache = tmp_path / "cache"
+    config = AFSConfig()
+    build_packet(repo, "markdown tasks", config, cache=cache)
+    db = next(cache.glob("*/*.sqlite3"))
+    original = db.read_bytes()
+    (repo / "src/AFSTaskExtractor.swift").write_text("currentIdentifier only")
+    (repo / "src/other.py").write_text("password = 'abc123456789' # currentIdentifier")
+    (repo / "src/hidden.py").write_text("currentIdentifier")
+
+    def denied(_):
+        raise PermissionError(13, "Read-only harness")
+
+    monkeypatch.setattr(packet_index, "index_file_lock", denied)
+    fresh = build_packet(repo, "currentIdentifier", config, cache=cache)
+    assert fresh["index"]["in_memory"] == 1
+    assert [entry["path"] for entry in fresh["entries"]] == ["src/AFSTaskExtractor.swift"]
+    assert fresh["entries"] == build_packet(repo, "currentIdentifier", config)["entries"]
+    assert db.read_bytes() == original
+
+
+def test_cache_errors_other_than_read_only_are_visible(repo, tmp_path, monkeypatch):
+    from afs import packet_index
+
+    def full(_):
+        raise OSError(28, "disk full")
+
+    monkeypatch.setattr(packet_index, "index_file_lock", full)
+    with pytest.raises(OSError, match="disk full"):
+        build_packet(repo, "markdown", AFSConfig(), cache=tmp_path / "cache")
