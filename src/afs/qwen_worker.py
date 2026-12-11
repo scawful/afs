@@ -173,7 +173,9 @@ def _handle(conn, model, key, count):
     try:
         results = _rank(model, data)
         model.reranker.mx.clear_cache()
-        return {"results": results}, _pressure() != 1
+        # A warning can reflect scratch allocations that were just freed.
+        # Check again on the next idle tick, or before accepting more work.
+        return {"results": results}, _pressure() == 4
     except MemoryError:
         return {"error": "Qwen released due to Mac memory pressure"}, True
     except (ValueError, TypeError, KeyError, OSError, RuntimeError, ImportError, AttributeError):
@@ -193,11 +195,13 @@ def _serve(folder, model, key, idle):
             server.listen(4)
             count = 0
             deadline = time.monotonic() + idle
-            while (remaining := deadline - time.monotonic()) > 0 and _pressure() == 1:
+            while (remaining := deadline - time.monotonic()) > 0:
                 server.settimeout(min(2, remaining))
                 try:
                     conn, _ = server.accept()
                 except TimeoutError:
+                    if _pressure() != 1:
+                        return
                     continue
                 with conn:
                     try:
