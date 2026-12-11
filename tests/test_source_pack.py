@@ -90,3 +90,11 @@ def test_temp_directory_does_not_break_ties(repo):
     subprocess.run(["git", "-C", str(repo), "add", "src"], check=True)
     packets = [build_packet(repo, "samewords", AFSConfig())["packet"] for _ in range(3)]
     assert len(set(packets)) == 1
+
+
+def test_long_file_selects_evidence_before_truncation(repo):
+    target = repo / "src/other.py"
+    target.write_text("task = None\n" * 260 + "def revoke_task_share(owner):\n    pass\n")
+    packet = build_packet(repo, "revoke task share owner", AFSConfig(), roots=["src"], budget=512)
+    assert "def revoke_task_share(owner)" in packet["packet"]
+    assert len(packet["packet"]) <= 512

@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from .hybrid_search import HybridSearchEngine, HybridSource
+from .hybrid_search import HybridSearchEngine, HybridSearchHit, HybridSource
 from .index_policy import ignore_matches, load_ignore_file
 from .path_safety import assert_no_linklike_components
 from .qwen_retrieval import QwenRetrieval, rank_files
@@ -167,7 +167,19 @@ def build_packet(
         words = [w for w in query.split() if w.lower() not in _COMMON]
         search_text = " ".join(words + sorted(terms)) or query
         hits = engine.search(search_text, mode="text", top_k=300).results
-        ranked = rank_files(hits, 300)
+
+        # Choose the passage before collapsing files. A high path rank on a
+        # file header must not hide the actual matching function farther down.
+        def coverage(hit: HybridSearchHit) -> tuple[int, float]:
+            return (
+                len(terms & _concepts(hit.text_preview)),
+                float(hit.signals.get("text", {}).get("score", 0)),
+            )
+
+        best: dict[str, HybridSearchHit] = {}
+        for match in sorted(hits, key=coverage, reverse=True):
+            best.setdefault(match.source_path, match)
+        ranked = rank_files(list(best.values()), 300)
         # Prefer passages covering multiple parts of the task. Preserve the
         # retrieval order among equally good matches.
         ranked.sort(
@@ -198,7 +210,12 @@ def build_packet(
             category = "Reference" if hit.relative_path in docs else "Source"
             label = f"{category}  {hit.relative_path}:{hit.line_start}-{hit.line_end}\n"
             left = budget - len("\n\n".join(sections))
-            room = left // (len(picks) - i) - len(label) - 2
+            room = (
+                left // (len(picks) - i)
+                - len(label)
+                - 2
+                - (len(str(hit.line_end)) - len(str(hit.line_start)))
+            )
             if room < 24:
                 continue
             # Read the already-filtered snapshot so code indentation survives.
@@ -207,17 +224,29 @@ def build_packet(
                 .read_text(encoding="utf-8", errors="replace")
                 .splitlines()
             )
-            snippet = "\n".join(lines[hit.line_start - 1 : hit.line_end])
+            first = hit.line_start
+            passage = lines[first - 1 : hit.line_end]
+            if len("\n".join(passage)) > room and terms and passage:
+                focus = max(
+                    range(len(passage)),
+                    key=lambda j: len(terms & _concepts(passage[j])),
+                )
+                offset = max(0, focus - 2)
+                while offset < focus and len("\n".join(passage[offset : focus + 1])) > room:
+                    offset += 1
+                passage = passage[offset:]
+                first += offset
+            snippet = "\n".join(passage)
             if len(snippet) > room:
                 snippet = snippet[: room - 1].rstrip() + "…"
-            last = hit.line_start + snippet.count("\n")
-            label = f"{category}  {hit.relative_path}:{hit.line_start}-{last}\n"
+            last = first + snippet.count("\n")
+            label = f"{category}  {hit.relative_path}:{first}-{last}\n"
             sections.append(label + snippet)
             entries.append(
                 {
                     "kind": category,
                     "path": hit.relative_path,
-                    "start": hit.line_start,
+                    "start": first,
                     "end": last,
                     "excerpt": snippet,
                 }
