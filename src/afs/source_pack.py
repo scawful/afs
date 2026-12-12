@@ -392,12 +392,16 @@ def packet_command(args: argparse.Namespace) -> int:
     from .cli._utils import load_manager
 
     manager = load_manager(Path(args.config).expanduser() if args.config else None)
+    from . import requirements
+
+    checking = getattr(args, "requirements", False)
+    focus = requirements.parts(args.task, args.focus or []) if checking else args.focus
     result = build_packet(
         Path(args.path).expanduser(),
         args.task,
         manager.config,
         roots=args.source,
-        focus=args.focus,
+        focus=focus,
         qwen=args.local_qwen,
         auto=args.auto,
         budget=args.chars,
@@ -405,10 +409,19 @@ def packet_command(args: argparse.Namespace) -> int:
         cache=Path.home() / ".local/state/afs/packets" if args.incremental else None,
     )
     output = result["packet"]
+    if checking:
+        result["requirements"] = requirements.assess(focus, result["entries"], _concepts)
+
     if getattr(args, "grounded", False):
         from .grounded_answers import extract
 
         result["grounded"] = extract(args.task, result["entries"])
         output = result["grounded"]["answer"]
+    if checking and not args.json:
+        checks = []
+        for item in result["requirements"]:
+            where = ", ".join(f"{r['path']}:{r['line']}" for r in item["references"])
+            checks.append(f"{item['status']} · {item['question']} · {where or 'no matching lines'}")
+        output = "\n".join(checks) + "\n\n" + output
     print(json.dumps(result, ensure_ascii=False) if args.json else output)
     return 0

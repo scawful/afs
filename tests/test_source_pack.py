@@ -696,3 +696,21 @@ def test_return_link_recenters_a_lexical_match_already_in_the_packet(repo):
     subprocess.run(["git", "add", "src/stock.py"], cwd=repo, check=True)
     result = build_packet(repo, "inventory report", AFSConfig(), roots=["src"], budget=720)
     assert any(e["path"] == "src/stock.py" and "def lookup" in e["excerpt"] for e in result["entries"])
+
+
+def test_requirement_checks_preserve_missing_parts_and_real_lines():
+    from afs.requirements import assess, parts
+    from afs.source_pack import _concepts
+
+    split = parts("Where is route_picker? How does offline_cache work?", [])
+    assert split == ["Where is route_picker", "How does offline_cache work"]
+    assert parts("a;b;c;d", []) == ["a", "b", "c d"]
+    assert parts("query", ["one", "two"]) == ["one", "two"]
+    entry = {"path": "a.py", "sha256": "abc", "ranges": [[7, 7], [41, 41]],
+             "excerpt": "route_picker()\n… [lines 41-41]\ncache()"}
+    first, second = assess(split, [entry], _concepts)
+    assert first["status"] == "candidate"
+    assert first["references"] == [{"path": "a.py", "line": 7}]
+    assert second["status"] == "unresolved" and "offline" in second["missing"]
+    assert second["references"][0]["line"] == 41
+    assert assess(["missing"], [], _concepts)[0]["status"] == "unresolved"

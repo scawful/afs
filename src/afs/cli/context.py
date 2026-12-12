@@ -1054,6 +1054,8 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     packet.add_argument("--incremental", action="store_true", help="Reuse a private local text index for this checkout.")
     packet.add_argument("--chars", type=int, default=3600, help="Maximum length of the rendered packet.")
     packet.add_argument("--limit", type=int, default=5)
+    packet.add_argument("--requirements", action="store_true",
+                        help="Search question parts independently and report missing terms.")
     packet.add_argument("--grounded", action="store_true",
                         help="Select cited evidence lines with local Ollama gemma3:4b.")
     packet.add_argument("--json", action="store_true")
