@@ -521,3 +521,69 @@ def test_requested_field_mapping_stays_together(repo):
     packet = build_packet(repo, "Which field mapping assigns ORIGIN_X and ORIGIN_Y?",
                           AFSConfig(), roots=["src/other.py"], budget=512)
     assert "ORIGIN_X=west,\n    ORIGIN_Y=north," in packet["packet"]
+
+
+def test_passage_dependencies_include_guard_inputs_and_effect():
+    from afs.evidence_pass import dependencies
+
+    lines = [
+        "shared = resident is not False",
+        "lean = shared or warning",
+        "if lean:",
+        "    drop_embedding(model)",
+    ]
+    assert dependencies(lines, 3) == {0, 1, 2, 3}
+    assert dependencies(lines, 2) == {0, 1, 2, 3}
+    assert dependencies(["flag = old()", "def other():", "    return flag"], 2) == {2}
+
+
+def test_second_pass_recovers_missing_operation_with_bounded_ranges():
+    from afs.evidence_pass import refine
+    from afs.passages import _join
+
+    lines = ["return selected"] + ["# padding" * 7] * 6 + [
+        "available = probe()",
+        "if available:",
+        "    activate()",
+    ]
+    args = (lines, [(1, 4)], [0], {"selected", "activate"}, lambda s: set(s.replace("()", "").split()))
+    spans = refine(*args, 280)
+    text = _join(lines, spans)
+    assert "return selected" in text
+    assert "available = probe()\nif available:\n    activate()" in text
+    assert len(text) <= 280
+    assert refine(*args, 200) == [(1, 4)]
+
+
+def test_followup_never_separates_existing_conditional_return():
+    from afs.evidence_pass import refine
+    from afs.passages import _join
+
+    lines = [
+        "if unavailable:",
+        "    return []",
+        "result = fetch()",
+        "#" * 220,
+        "return resolve()  #" + "x" * 194,
+    ]
+    spans = refine(
+        lines, [(1, 3)], [1, 2], {"fetch", "resolve"}, lambda s: set(s.replace("()", "").split()), 280
+    )
+    assert "if unavailable:\n    return []" in _join(lines, spans)
+
+
+def test_followup_retains_the_source_of_an_iterated_collection():
+    from afs.evidence_pass import refine
+    from afs.passages import _join
+
+    lines = [
+        "const auto items = collect();",
+        "for (auto item : items) {",
+        "    render(item);",
+        "#" * 220,
+        "return resolve()  //" + "x" * 164,
+    ]
+    spans = refine(
+        lines, [(1, 3)], [1, 2], {"resolve"}, lambda s: set(s.replace("()", "").split()), 280
+    )
+    assert "const auto items = collect();" in _join(lines, spans)

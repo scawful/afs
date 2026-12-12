@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import evidence_pass
 from .hybrid_search import HybridSearchHit
 
 _DECL = re.compile(
@@ -256,17 +257,16 @@ def _excerpt(plan: Plan, room: int) -> tuple[str, list[tuple[int, int]]]:
                     grew = True
         if not grew:
             break
-    spans: list[tuple[int, int]] = []
-    for i in sorted(chosen):
-        if spans and spans[-1][1] == i:
-            spans[-1] = (spans[-1][0], i + 1)
-        else:
-            spans.append((i + 1, i + 1))
+    spans = evidence_pass.ranges(chosen)
+    return _join(lines, spans), spans
+
+
+def _join(lines: list[str], spans: list[tuple[int, int]]) -> str:
     text = "".join(
         (f"\n… [lines {a}-{b}]\n" if k else "") + "\n".join(lines[a - 1 : b])
         for k, (a, b) in enumerate(spans)
     )
-    return text, spans
+    return text
 
 
 def render(
@@ -303,6 +303,9 @@ def render(
     entries = []
     for (path, kind), plan, size in zip(labels, plans, allocate(plans, available), strict=True):
         snippet, spans = _excerpt(plan, size)
+        if kind == "Source" and plan.stop is None and not snippet.endswith("…"):
+            spans = evidence_pass.refine(plan.lines, spans, plan.centers, terms, concepts, size)
+            snippet = _join(plan.lines, spans)
         first, last = spans[0][0], spans[-1][1]
         sections.append(f"{kind}  {path}:{first}-{last}\n" + snippet)
         entries.append(

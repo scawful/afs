@@ -158,3 +158,9 @@ Packet search follows simple Swift calls from the first six candidates. It can l
 After ranking, AFS uses Python syntax trees and Swift and C++ declaration patterns to select useful source lines. A short handler that delegates to a named C++ function in the same file can include that helper. A unique small Python handler for an explicitly named operation can be shown in full. Other files get one or more windows around query matches. Registration lines, short files and larger implementations share the character budget according to their available content and ranking. Each excerpt is capped at 2,200 characters for Relay.
 
 In JSON, `start` and `end` bound the excerpt. Use `ranges` for the exact included one-based line intervals. A continuation label such as `… [lines 51-57]` indicates a gap. A trailing ellipsis can mark a truncated individual line. Treat the text as evidence to verify against the source. Distinct ranges are not consecutive statements.
+
+### Second pass over selected source files
+
+After choosing the first windows, AFS checks which search and focus terms are still missing from each source excerpt. It looks for matching operations and follows simple local assignments, branch conditions and outcomes up to 24 lines back and eight lines forward. It can include up to two additional groups of related statements, preserving the original search centers and a match for each previously covered term. Surrounding lines can be displaced. The file list and character budget stay fixed.
+
+This pass uses the same filtered bytes without another model request. It skips references, fixed ranges, clipped lines, files over 30,000 lines and allocations under 260 characters. Names and indentation are heuristics. They cannot prove scope, control flow or whether an answer is complete. Check the returned line intervals when citing a condition and its effect.
