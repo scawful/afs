@@ -28,7 +28,7 @@ On Apple Silicon use the AFS environment with the `mlx` extra and tokenizers. Th
 
 Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` from the same verified snapshot. Keep the accompanying model card, tokenizer configuration and license. The original pair runs in float16 on the Mac GPU worker and float32 for CPU and one-shot inference. The optional int8 pair is specific to the shortlist worker. `AFS_QWEN_DEVICE=auto` uses the Mac GPU when MLX reports it available and otherwise uses CPU. Set `AFS_QWEN_DEVICE=cpu` to reserve GPU capacity or `AFS_QWEN_DEVICE=gpu` to require GPU support. Allow about 2.4 GB for both sets of GPU worker weights or 4.8 GB at float32, plus working memory.
 
-## Optional 8-bit shortlist weights
+## 8-bit shortlist default
 
 From the AFS source checkout with the MLX environment, run the converter once. It reads the original pair, applies MLX affine 8-bit quantization with groups of 64, and writes a separate pair to `~/models/qwen-retrieval-int8`. It refuses to overwrite an existing output directory. The converter checks all 197 matrices per model including token embeddings, reloads the files, and writes SHA-256 digests to `manifest.json`. Allow about 1.27 GB for the pair on disk.
 
@@ -43,13 +43,23 @@ PYTHONPATH=src .venv/bin/python -m afs.qwen_worker precision int8
 PYTHONPATH=src .venv/bin/python -m afs.qwen_worker precision float16
 ```
 
-The default is float16. The preference lives under the private worker directory and takes effect on the next shortlist request. A changed model root rotates the worker. `AFS_QWEN_ROOT` overrides the preference for that client. Keep it pointed at original weights for full semantic indexing. Changing the worker preference leaves full-vector indexes and one-shot inference on their original weights. Use worker status after a search to verify the loaded precision.
+Without a saved preference the worker selects int8 when both converted model directories have all three files and matching MLX quantization settings. Otherwise it uses the original pair. It never combines a converted model with an original model during automatic selection. The preference lives under the private worker directory and takes effect on the next shortlist request. A changed model root rotates the worker. `AFS_QWEN_ROOT` overrides the preference for that client. Keep it pointed at original weights for full semantic indexing. Changing the worker preference leaves full-vector indexes and one-shot inference on their original weights. Use worker status after a search to verify the loaded precision.
 
 ## Mac shortlist worker
 
 The AFS launcher sets `AFS_ROOT`, which enables one local worker on macOS for nonempty Qwen shortlists. This covers `afs search --local-qwen`, `afs context packet --local-qwen`, weak matches routed to Qwen by `--auto`, and the corresponding Relay inspector modes. Files-only lookups never start it. Full semantic indexing and search use the caller's own models. A Python caller without `AFS_ROOT` can opt in with `AFS_QWEN_WORKER=1`.
 
 The client selects and filters files for each search. A private Unix socket under `~/.local/state/afs/qwen` carries the question, up to twelve relative paths, excerpts and first-pass scores. The worker returns ranks and scores, keeping the models in memory between requests. It has no network listener or disk cache of questions or answers. Each client still controls its own index. Requests run one at a time. Changes to model file identity, device, runtime or timeout retire the previous worker on the next request.
+
+### Persistent passage embeddings
+
+AFS and Relay reuse passage vectors across worker exits. A cache hit requires the same relative path and preview text, including whitespace. The key includes SHA-256 digests of the embedding model weights, configuration and tokenizer, the effective MLX device and the passage encoding version. Each search embeds its query and runs the reranker afresh. A restarted worker still needs to load both models. Changing the reranker alone does not invalidate passage embeddings.
+
+The worker stores up to 4,096 vectors in `~/.local/state/afs/qwen/passages.sqlite3` (owner only), evicting the oldest insertions first. The database contains digests and derived vectors. Treat it as private. It stores no plaintext paths, source, queries or rankings. Deleted or excluded passages cannot enter a fresh shortlist through the cache, though their vectors may remain until eviction. To clear them, stop the worker between searches and remove that database. Set `AFS_QWEN_WORKER=0` for a one-shot CLI search without passage caching.
+
+Worker status reports cumulative `passage_cache` hits, misses and errors for this process after the first successful cache initialization. A failed open leaves caching disabled for the process. A missing or damaged vector is recomputed. Full semantic indexes are separate.
+
+### Memory policy
 
 When Ollama has no local model loaded, the process exits 120 seconds after the last completed search by default. Set `AFS_QWEN_IDLE_SECONDS` to an integer from 1 through 3600 in the invoking environment. The worker clears MLX scratch allocations after inference. It checks Mac memory pressure at least every two seconds while idle. A warning prevents a new model load at startup. With an Ollama model resident the client gives transient warnings up to three seconds to clear. A persistent warning releases the worker at the next idle check. Critical pressure interrupts processing between model calls. Automatic packet routing keeps file results when Qwen is unavailable. An explicit Qwen request reports an error instead of silently switching modes.
 

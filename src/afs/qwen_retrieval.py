@@ -158,6 +158,9 @@ class QwenRetrieval:
     def __call__(self, text: str) -> list[float]:
         return self.embedding.vector(text)
 
+    def passage_vector(self, text: str) -> list[float]:
+        return self(text)
+
     def query_vector(self, query: str) -> list[float]:
         return self.embedding.vector(f"{QWEN3_QUERY_INSTRUCTION} {query}")
 
@@ -199,7 +202,7 @@ class QwenRetrieval:
                 if check_pressure:
                     check_pressure()
                 text = f"{hit.relative_path}\n{hit.text_preview}"
-                score = float(np.dot(vectors, self(text)))
+                score = float(np.dot(vectors, self.passage_vector(text)))
                 if not math.isfinite(score):
                     raise ValueError("Non-finite Qwen embedding score")
                 signals["qwen_embedding"] = {"score": score}

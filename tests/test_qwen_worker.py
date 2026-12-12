@@ -239,6 +239,9 @@ def test_precision_selection_requires_both_models(monkeypatch, tmp_path):
             with pytest.raises(ValueError, match="Missing"):
                 worker._select("int8")
             assert worker._worker_root() == home / "models/qwen-retrieval"
+    assert worker._worker_root() == home / "models/qwen-retrieval-int8"
+    (worker._directory() / "precision").write_text("float16")
+    assert worker._worker_root() == home / "models/qwen-retrieval"
     worker._select("int8")
     assert worker._worker_root() == home / "models/qwen-retrieval-int8"
     assert QwenRetrieval().root == home / "models/qwen-retrieval"

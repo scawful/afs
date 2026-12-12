@@ -8,16 +8,19 @@ import http.client
 import json
 import os
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
 import time
 from dataclasses import replace
+from functools import cached_property
 from pathlib import Path
 
 from .hybrid_search import HybridSearchHit
 from .index_storage import atomic_write_text, index_file_lock
 from .path_safety import assert_no_linklike_components
+from .qwen_cache import PassageCache, model_identity
 from .qwen_retrieval import EMBEDDING, MLX_INT8, RERANKER, QwenRetrieval
 
 MAX_BYTES = 1024 * 1024
@@ -110,11 +113,15 @@ def _worker_root() -> Path:
     try:
         precision = pref.read_text().strip()
     except FileNotFoundError:
-        precision = "float16"
+        try:
+            _validate_pair("int8")
+            precision = "int8"
+        except (OSError, ValueError):
+            precision = "float16"
     return _pair(precision).resolve()
 
 
-def _select(precision: str) -> None:
+def _validate_pair(precision: str) -> None:
     root = _pair(precision)
     for name in (EMBEDDING, RERANKER):
         folder = root / name
@@ -124,6 +131,10 @@ def _select(precision: str) -> None:
         config = json.loads((folder / "config.json").read_text())
         if config.get("quantization") != (MLX_INT8 if precision == "int8" else None):
             raise ValueError(f"Unexpected precision in {folder}")
+
+
+def _select(precision: str) -> None:
+    _validate_pair(precision)
     atomic_write_text(_directory() / "precision", precision + "\n")
 
 
@@ -133,12 +144,13 @@ def _settings() -> tuple[str, int]:
         raise ValueError("AFS_QWEN_IDLE_SECONDS must be between 1 and 3600")
     root = _worker_root()
     files = [Path(__file__), Path(__file__).with_name("qwen_retrieval.py")]
+    files.append(Path(__file__).with_name("qwen_cache.py"))
     for model in (EMBEDDING, RERANKER):
         files.extend(root / model / f for f in ("config.json", "tokenizer.json", "model.safetensors"))
     signature = [sys.executable, os.getenv("AFS_QWEN_DEVICE", "auto"), idle]
     for path in files:
         info = path.stat()
-        signature.append((str(path), info.st_ino, info.st_size, info.st_mtime_ns))
+        signature.append((str(path), info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
     return hashlib.sha256(json.dumps(signature).encode()).hexdigest(), idle
 
 
@@ -236,6 +248,20 @@ def _check_critical():
         raise MemoryError("Mac memory pressure is critical")
 
 
+class WorkerRetrieval(QwenRetrieval):
+    @cached_property
+    def passage_cache(self) -> PassageCache | None:
+        try:
+            identity = model_identity(self.root / EMBEDDING, str(self.embedding.device))
+            return PassageCache(_directory(), identity)
+        except (OSError, ValueError, sqlite3.Error, RuntimeError):
+            return None
+
+    def passage_vector(self, text: str) -> list[float]:
+        cache = self.passage_cache
+        return cache.vector(text, self) if cache else self(text)
+
+
 def _rank(model, data, *, shared=False):
     docs, query, limit = data["docs"], data["query"], data["limit"]
     if not isinstance(query, str) or not 1 <= len(docs) <= 12 or not 1 <= limit <= 10:
@@ -269,6 +295,9 @@ def _handle(conn, model, key, count, resident, idle):
             embedding_loaded="embedding" in model.__dict__,
             reranker_loaded="reranker" in model.__dict__,
         )
+        cache = vars(model).get("passage_cache")
+        if cache:
+            status["passage_cache"] = {"hits": cache.hits, "misses": cache.misses, "errors": cache.errors}
         if count:
             status["precision"] = getattr(model.reranker, "precision", None)
             status["mlx_active_bytes"] = model.reranker.mx.get_active_memory()
@@ -350,7 +379,7 @@ def _serve(folder, model, key, idle):
 def main():
     folder = _directory()
     if sys.argv[1:] == ["serve"]:
-        _serve(folder, QwenRetrieval(compact=True), *_settings())
+        _serve(folder, WorkerRetrieval(compact=True), *_settings())
     elif len(sys.argv) == 3 and sys.argv[1] == "precision":
         _select(sys.argv[2])
         print(json.dumps({"preference": sys.argv[2], "effective_root": str(_worker_root())}))
