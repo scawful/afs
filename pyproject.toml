@@ -240,7 +240,6 @@ module = [
     "afs.cli.verify",
     "afs.codebase_explorer",
     "afs.embeddings",
-    "afs.event_log",
     "afs.extensions",
     "afs.gateway.backends",
     "afs.generators",

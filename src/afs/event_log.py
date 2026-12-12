@@ -32,7 +32,7 @@ def read_agent_events(
         if source.startswith(prefix):
             events.append(event)
             continue
-        metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+        metadata = event["metadata"] if isinstance(event.get("metadata"), dict) else {}
         if (
             str(event.get("type", "")) == "agent_lifecycle"
             and str(metadata.get("agent_name", "")).strip() == agent_name
@@ -53,7 +53,7 @@ def summarize_mcp_tool_usage(
 ) -> dict[str, Any]:
     """Summarize recent MCP tool usage for a context."""
     history_root = resolve_mount_root(context_path, MountType.HISTORY, config=config)
-    tracked = {
+    tracked: dict[str, dict[str, Any]] = {
         str(name).strip(): {
             "count": 0,
             "last_used": None,
@@ -157,7 +157,7 @@ def list_recorded_sessions(
     sessions_by_id: dict[str, dict[str, Any]] = {}
 
     for event in iter_history_events(history_root, include_payloads=False):
-        metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+        metadata = event["metadata"] if isinstance(event.get("metadata"), dict) else {}
         session_id = str(metadata.get("session_id", "")).strip()
         timestamp = str(event.get("timestamp", "")).strip()
         if not session_id or not timestamp:
@@ -196,7 +196,7 @@ def list_recorded_sessions(
                 ),
             }
         )
-        if len(sessions) >= limit:
+        if len(sessions) >= limit and limit > 0:
             break
 
     return sessions
@@ -238,14 +238,14 @@ def summarize_event_analytics(
 
     for event in iter_history_events(history_root, include_payloads=False):
         timestamp = _parse_timestamp(str(event.get("timestamp", "")))
-        if timestamp < cutoff:
+        if timestamp is None or timestamp < cutoff:
             continue
         event_type = str(event.get("type", "")).strip()
         if normalized_types and event_type not in normalized_types:
             continue
         source = str(event.get("source", "")).strip()
         op = str(event.get("op", "")).strip()
-        metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+        metadata = event["metadata"] if isinstance(event.get("metadata"), dict) else {}
 
         total_events += 1
         if oldest is None or str(event.get("timestamp", "")) < oldest:
@@ -345,7 +345,7 @@ def list_sessions(
             "event_count": len(events),
             "event_types": sorted(event_types),
         })
-        if len(sessions) >= limit:
+        if len(sessions) >= limit and limit > 0:
             break
 
     return sessions
@@ -367,7 +367,7 @@ def build_session_timeline(
         timestamp = str(event.get("timestamp", "")).strip()
         if not timestamp:
             continue
-        metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+        metadata = event["metadata"] if isinstance(event.get("metadata"), dict) else {}
         event_session_id = str(metadata.get("session_id", "")).strip()
         if session_id:
             if event_session_id:

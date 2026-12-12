@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from afs.event_log import (
     build_session_replay,
     build_session_timeline,
@@ -203,3 +205,36 @@ def test_list_sessions_prefers_explicit_recorded_session_ids(tmp_path: Path) -> 
 
     assert sessions[0]["session_id"] == "session-a"
     assert sessions[0]["event_count"] == 2
+
+
+@pytest.mark.parametrize("explicit", [True, False], ids=["session-id", "date"])
+def test_zero_limit_lists_all_session_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    monkeypatch.delenv("AFS_SESSION_ID", raising=False)
+    context, history = _make_context(tmp_path)
+    for day in (2, 1, 3, 2):
+        append_history_event(
+            history,
+            "cli",
+            "fixture",
+            timestamp=f"2026-09-0{day}T01:02:03Z",
+            metadata={"session_id": f"session-{day}"} if explicit else {},
+        )
+
+    groups = list_sessions(context, limit=0)
+    prefix = "session-" if explicit else "2026-09-0"
+    assert [row["session_id"] for row in groups] == [prefix + day for day in "321"]
+    assert [row["event_count"] for row in groups] == [1, 2, 1]
+    assert list_sessions(context, limit=2) == groups[:2]
+    if explicit:
+        assert list_recorded_sessions(context, limit=0) == groups
+
+
+def test_event_analytics_skips_unparseable_times(tmp_path: Path) -> None:
+    context, history = _make_context(tmp_path)
+    (history / "events_20260101.jsonl").write_text(
+        '{"timestamp":"invalid","type":"cli"}\n', encoding="utf-8"
+    )
+    append_history_event(history, "cli", "fixture")
+    assert summarize_event_analytics(context)["total_events"] == 1
