@@ -136,3 +136,9 @@ afs context packet --incremental --local-qwen \
 The main question and each focused search share a filtered snapshot. Results take turns in focus order, with the main question last in each round. The first passage selected for each file wins. The merged code list has at most 12 files. When enabled, Qwen ranks that list once against the main question. The main question still determines reference selection. The packet keeps its existing entry and character limits.
 
 Focused searches cost extra lexical lookups and may displace useful context. Use ordinary search for a single topic. For cross-project questions, run a separate packet in each checkout with relevant terms for that project. Each call stays within its own source scope.
+
+### Preserve coverage in a packet
+
+When several focused searches contribute files, the final selection keeps the highest ranked code result and tries to retain the leading file from each focus in order. A filename stem explicitly named in a focus can take priority among its first three matches. It fills remaining slots in rank order. An omitted lead can return from the same 12-file shortlist even if the cross-encoder skipped it. File paths remain unique. A small character budget, reference slot or low entry limit can leave a focus uncovered.
+
+For Yaze, include `src/cli/handlers` in the source scope. A literal command such as `dungeon-list-sprites` in the main question or a focus links its inline C++ GetName string to the handler's ExecuteWithContext or Execute definition and make_unique registration. These links are rebuilt in memory from the filtered tracked files. They help locate code without compiling Yaze. Computed names, macros, other registration conventions and excluded files can leave gaps. Ordinary packets without a focus or matching command keep the previous ranking.

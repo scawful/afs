@@ -278,3 +278,61 @@ def test_focus_interleaves_per_file_with_bounded_shortlist():
     assert len({h.relative_path for h in result}) == 12
     assert result[0] is left[0]
     assert result[:5] == [left[0], left[1], right[1], left[2], right[2]]
+
+
+def test_coverage_preserves_winner_and_restores_missing_focus():
+    from types import SimpleNamespace
+
+    from afs.source_pack import _cover
+
+    a, b, c, d = [SimpleNamespace(relative_path=x) for x in "abcd"]
+    assert _cover([a, b, c], [c, d, d], 3) == [a, c, d]
+    assert _cover([a, b, c], [d], 1) == [a]
+    assert _cover([a, b, c], [], 2) == [a, b]
+    assert _cover([a, b], [b, b], 3) == [a, b]
+
+
+def test_command_joins_only_filtered_handler_files(repo, monkeypatch):
+    folder = repo / "src/cli/handlers"
+    folder.mkdir(parents=True)
+    (folder / "demo.h").write_text(
+        'class DemoCommandHandler {\n'
+        '  std::string GetName() const override { return "example-run"; }\n};\n'
+    )
+    (folder / "demo.cc").write_text(
+        "void DemoCommandHandler::Execute() {}\n"
+        "void DemoCommandHandler::ExecuteWithContext() {}\n"
+    )
+    (folder / "registry.cc").write_text(
+        "handlers.push_back(std::make_unique<DemoCommandHandler>());\n"
+    )
+    subprocess.run(["git", "-C", str(repo), "add", str(folder)], check=True)
+    implementation = "src/cli/handlers/demo.cc"
+    registry = "src/cli/handlers/registry.cc"
+    direct = build_packet(repo, "example-run", AFSConfig())
+    assert [e["path"] for e in direct["entries"]][:2] == [implementation, registry]
+    assert direct["entries"][0]["start"] == 2
+
+    def rank(self, query, hits, limit, **kwargs):
+        return [h for h in hits if h.relative_path.endswith(".h")]
+
+    monkeypatch.setattr("afs.qwen_retrieval.QwenRetrieval.rank", rank)
+    focused = build_packet(repo, "demo", AFSConfig(), focus=["example-run"], qwen=True)
+    assert [e["path"] for e in focused["entries"]][1:3] == [implementation, registry]
+    blocked = AFSConfig(sensitivity=SensitivityConfig(never_embed=[implementation]))
+    safe = build_packet(repo, "example-run", blocked)
+    assert implementation not in safe["packet"] and registry in safe["packet"]
+    (folder / "demo.h").unlink()
+    assert registry not in build_packet(repo, "example-run", AFSConfig())["packet"]
+
+
+def test_focus_lead_prefers_a_named_component_only_near_the_top():
+    from types import SimpleNamespace
+
+    from afs.source_pack import _focus_lead
+
+    hits = [SimpleNamespace(relative_path=f"src/{x}.py") for x in ("app", "client", "api", "server")]
+    assert _focus_lead(hits, "Client status") == hits[1:2]
+    assert _focus_lead(hits, "server status") == hits[:1]
+    assert _focus_lead(hits, "clients") == hits[:1]
+    assert _focus_lead([], "app") == []
