@@ -8,6 +8,12 @@ from afs.schema import AFSConfig, SensitivityConfig
 from afs.source_pack import build_packet
 
 
+@pytest.fixture(autouse=True)
+def isolate_shortlist_worker(monkeypatch):
+    # Mocked rank calls must not preload real MLX weights in a launcher shell.
+    monkeypatch.setenv("AFS_QWEN_WORKER", "0")
+
+
 @pytest.fixture()
 def repo(tmp_path):
     root = tmp_path / "repo"

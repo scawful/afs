@@ -8,9 +8,13 @@ from afs.schema import AFSConfig, SensitivityConfig
 from afs.search_service import ScopedSearchRequest, search_scoped
 
 
+@pytest.fixture(autouse=True)
+def isolate_shortlist_worker(monkeypatch):
+    monkeypatch.setenv("AFS_QWEN_WORKER", "0")
+
+
 @pytest.mark.parametrize("semantic", [False, True])
 def test_local_search_boundary_and_reuse(tmp_path, monkeypatch, semantic):
-    monkeypatch.setenv("AFS_QWEN_WORKER", "0")
     root = tmp_path / ".context"
     scaffold_v2(root)
     registry = ProjectRegistry(root)
