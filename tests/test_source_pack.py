@@ -235,3 +235,46 @@ def test_cache_errors_other_than_read_only_are_visible(repo, tmp_path, monkeypat
     monkeypatch.setattr(packet_index, "index_file_lock", full)
     with pytest.raises(OSError, match="disk full"):
         build_packet(repo, "markdown", AFSConfig(), cache=tmp_path / "cache")
+
+
+def test_focus_merges_filtered_candidates_before_one_rerank(repo, monkeypatch):
+    args = build_parser().parse_args([
+        "context", "packet", "--focus", "checkbox", "--focus", "markdown",
+        "--local-qwen", "tasks",
+    ])
+    assert args.focus == ["checkbox", "markdown"]
+    calls = []
+
+    def rank(self, query, hits, limit, **kwargs):
+        calls.append((query, [hit.relative_path for hit in hits]))
+        return hits[:limit]
+
+    monkeypatch.setattr("afs.qwen_retrieval.QwenRetrieval.rank", rank)
+    config = AFSConfig(sensitivity=SensitivityConfig(never_embed=["src/blocked.py"]))
+    packet = build_packet(repo, args.task, config, focus=args.focus, qwen=True, budget=800)
+    assert len(calls) == 1
+    query, paths = calls[0]
+    assert query == "tasks" and len(set(paths)) == len(paths)
+    assert set(paths) == {"src/AFSTaskExtractor.swift", "src/other.py"}
+    assert len(packet["packet"]) <= 800
+    assert packet["routing"]["focus_count"] == 2
+
+
+@pytest.mark.parametrize("focus", [[" "], ["x" * 2049], ["a", "b", "c", "d"]])
+def test_focus_rejects_unbounded_queries(repo, focus):
+    with pytest.raises(ValueError, match="focus"):
+        build_packet(repo, "tasks", AFSConfig(), focus=focus)
+
+
+def test_focus_interleaves_per_file_with_bounded_shortlist():
+    from types import SimpleNamespace
+
+    from afs.source_pack import _interleave
+
+    left = [SimpleNamespace(relative_path=f"file{i}") for i in range(15)]
+    right = [SimpleNamespace(relative_path=f"file{i}") for i in (0, 30, 31)]
+    result = _interleave([left, right, []])
+    assert len(result) == 12
+    assert len({h.relative_path for h in result}) == 12
+    assert result[0] is left[0]
+    assert result[:5] == [left[0], left[1], right[1], left[2], right[2]]

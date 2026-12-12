@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import subprocess
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -166,27 +167,9 @@ def _concepts(text: str) -> set[str]:
     return terms
 
 
-def build_packet(
-    root: Path,
-    query: str,
-    config: AFSConfig,
-    *,
-    roots: list[str] | None = None,
-    qwen: bool = False,
-    auto: bool = False,
-    budget: int = 3600,
-    limit: int = 5,
-    cache: Path | None = None,
-) -> dict[str, Any]:
-    if not query.strip() or not 1 <= limit <= 10 or not 512 <= budget <= 16000:
-        raise ValueError("Use a task, 1–10 hits and a budget of 512–16000 characters")
-    root = root.resolve(strict=True)
-    if len(query) > 2048:
-        raise ValueError("Use a task of at most 2048 characters")
-    if qwen:
-        QwenRetrieval.preload()
-    contents: dict[str, bytes] = {}
-    docs = _snapshot(root, config, roots or [], contents)
+def _packet_matches(
+    root: Path, contents: dict[str, bytes], query: str, cache: Path | None,
+) -> tuple[list[HybridSearchHit], set[str], dict[str, int]]:
     terms = _concepts(query)
     words = [w for w in query.split() if w.lower() not in _COMMON]
     search_text = " ".join(words + sorted(terms)) or query
@@ -212,6 +195,47 @@ def build_packet(
         ),
         reverse=True,
     )
+    return ranked, set(best), stats
+
+
+def _interleave(groups: list[list[HybridSearchHit]]) -> list[HybridSearchHit]:
+    """Reserve a turn for each question before filling the 12-file shortlist."""
+    unique: dict[str, HybridSearchHit] = {}
+    for row in zip_longest(*groups):
+        for hit in row:
+            if hit is not None:
+                unique.setdefault(hit.relative_path, hit)
+            if len(unique) == 12:
+                return list(unique.values())
+    return list(unique.values())
+
+
+def build_packet(
+    root: Path,
+    query: str,
+    config: AFSConfig,
+    *,
+    roots: list[str] | None = None,
+    focus: list[str] | None = None,
+    qwen: bool = False,
+    auto: bool = False,
+    budget: int = 3600,
+    limit: int = 5,
+    cache: Path | None = None,
+) -> dict[str, Any]:
+    if not query.strip() or not 1 <= limit <= 10 or not 512 <= budget <= 16000:
+        raise ValueError("Use a task, 1–10 hits and a budget of 512–16000 characters")
+    root = root.resolve(strict=True)
+    if len(query) > 2048:
+        raise ValueError("Use a task of at most 2048 characters")
+    if focus and (len(focus) > 3 or any(not q.strip() or len(q) > 2048 for q in focus)):
+        raise ValueError("Use up to three nonempty focus queries of at most 2048 characters")
+    if qwen:
+        QwenRetrieval.preload()
+    contents: dict[str, bytes] = {}
+    docs = _snapshot(root, config, roots or [], contents)
+    terms = _concepts(query)
+    ranked, candidates, stats = _packet_matches(root, contents, query, cache)
     refs = [
         h
         for h in ranked
@@ -220,6 +244,13 @@ def build_packet(
         and (not terms or terms & _concepts(h.text_preview))
     ]
     code = [h for h in ranked if h.relative_path not in docs]
+    if focus:
+        groups = []
+        for question in dict.fromkeys(focus):
+            matches, paths, _ = _packet_matches(root, contents, question, cache)
+            candidates.update(paths)
+            groups.append([h for h in matches if h.relative_path not in docs][:12])
+        code = _interleave([*groups, code[:12]])
     matched = (
         len(terms & _concepts(Path(code[0].relative_path).stem + " " + code[0].text_preview))
         if code
@@ -271,12 +302,12 @@ def build_packet(
         first = hit.line_start
         passage = lines[first - 1 : hit.line_end]
         if len("\n".join(passage)) > room and terms and passage:
-            focus = max(
+            center = max(
                 range(len(passage)),
                 key=lambda j: len(terms & _concepts(passage[j])),
             )
-            offset = max(0, focus - 2)
-            while offset < focus and len("\n".join(passage[offset : focus + 1])) > room:
+            offset = max(0, center - 2)
+            while offset < center and len("\n".join(passage[offset : center + 1])) > room:
                 offset += 1
             passage = passage[offset:]
             first += offset
@@ -303,7 +334,8 @@ def build_packet(
         "mode": mode,
         "routing": {
             "reason": reason,
-            "candidate_files": len(best),
+            "candidate_files": len(candidates),
+            **({"focus_count": len(groups)} if focus else {}),
             "matched_terms": matched,
             "query_terms": len(terms),
             "external_requests": False,
@@ -324,6 +356,7 @@ def packet_command(args: argparse.Namespace) -> int:
         args.task,
         manager.config,
         roots=args.source,
+        focus=args.focus,
         qwen=args.local_qwen,
         auto=args.auto,
         budget=args.chars,

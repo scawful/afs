@@ -1045,6 +1045,9 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     packet.add_argument("--path", default=".", help="Project root.")
     packet.add_argument("--config", help="AFS configuration path.")
     packet.add_argument("--source", action="append", help="Code path in place of the project profile. Repeatable.")
+    packet.add_argument(
+        "--focus", action="append", help="Add a focused search to the same packet (up to three)."
+    )
     route = packet.add_mutually_exclusive_group()
     route.add_argument("--local-qwen", action="store_true", help="Rerank source matches with the local Mac Qwen worker.")
     route.add_argument("--auto", action="store_true", help="Try local Qwen reranking only on weak multi-file matches.")

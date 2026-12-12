@@ -121,3 +121,18 @@ The packet contains paths, one-based line numbers, and excerpts from the current
 A project opts in with `docs/local-context.json`. For example, use `{"source":["src"],"references":["docs/decisions.md"]}`. List actual source files or directories and individual Markdown references. Alternatively, pass one or more `--source` paths. These replace the profile and select code only. A packet never searches other repositories or private AFS history. Hidden paths, symlinks, training and data directories, untracked files, the root ignore rules and configured sensitivity exclusions are respected. Review the content before sharing. The filters cannot recognize every possible secret in ordinary source.
 
 Each request uses temporary storage for a fresh snapshot and index, capped at 4,000 eligible files and 64 MiB. It leaves the regular indexes alone and skips AFS CLI invocation history. Shell history and a host application's own logs are separate. There is no automatic send, cloud fallback or cross-project aggregation. Use the existing context pack command for broader session state.
+
+### Search for multiple parts of a task
+
+Use `--focus` to supply one to three short searches for different parts of the same question. For example, to find a caller and the code that handles its request in this repository, run
+
+```sh
+afs context packet --incremental --local-qwen \
+  --focus 'context packet CLI flags' \
+  --focus 'weak file match Qwen routing' \
+  'How does the packet command decide whether to rerank?'
+```
+
+The main question and each focused search share a filtered snapshot. Results take turns in focus order, with the main question last in each round. The first passage selected for each file wins. The merged code list has at most 12 files. When enabled, Qwen ranks that list once against the main question. The main question still determines reference selection. The packet keeps its existing entry and character limits.
+
+Focused searches cost extra lexical lookups and may displace useful context. Use ordinary search for a single topic. For cross-project questions, run a separate packet in each checkout with relevant terms for that project. Each call stays within its own source scope.
