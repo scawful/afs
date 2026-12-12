@@ -302,6 +302,8 @@ def search_scoped(
         from .qwen_retrieval import QwenRetrieval
 
         qwen = QwenRetrieval()
+        if not request.semantic:
+            qwen.preload()
     if file_search:
         index_root = index_root.with_name(
             "search-qwen-full" if request.semantic else "search-qwen"

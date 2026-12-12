@@ -9,7 +9,7 @@ afs search --local-qwen --limit 5 'wake an agent on directed mail'
 
 **Files** selects one passage per source file from up to 300 scoped hits. It favors high text and exact ranks alongside symbol and path matches. It loads no neural models. Use plain `afs search` to see multiple passages in a file.
 
-**Local Qwen** embeds the query and up to 12 distinct candidate passages, combines their similarity ranks with the first pass, and reranks 6 to 10 candidates when available. It compares the model's yes and no logits and combines the resulting rank with the first pass. Use a limit of 1 to 10. The first pass requires a lexical match somewhere in the candidate file. An empty shortlist returns immediately.
+**Local Qwen** embeds the query and up to 12 distinct candidate passages, combines their similarity ranks with the first pass, and reranks 6 to 10 candidates when available. It compares the model's yes and no logits and combines the resulting rank with the first pass. Use a limit of 1 to 10. The first pass requires a lexical match somewhere in the candidate file. An empty shortlist skips ranking.
 
 **Full local vectors** can find passages that use different vocabulary. Start with a small project. The first run embeds all eligible chunks in scope locally, which can take a long time. Reuse the same project and context for later searches. Pass `--rebuild` after source changes or replacing weights.
 
@@ -59,9 +59,17 @@ The worker stores up to 4,096 vectors in `~/.local/state/afs/qwen/passages.sqlit
 
 Worker status reports cumulative `passage_cache` hits, misses and errors for this process after the first successful cache initialization. A failed open leaves caching disabled for the process. A missing or damaged vector is recomputed. Full semantic indexes are separate.
 
+### Search admission and early loading
+
+Explicit local Qwen packets and non-semantic Qwen searches start a best-effort embedding preload in parallel with source preparation. It can run even if the search ultimately finds no eligible code. It sends no query or document, skips a busy client lock, and starts only at normal pressure with no existing worker socket. The reranker loads on demand. Files-only, automatic routing, full-vector search and one-shot inference do not request speculative loading.
+
+A shortlist entering the worker queue has one 20-second admission budget across client lock contention, warning pressure, worker startup, and retries before the worker accepts the request. The cross-process lock serializes clients without a FIFO guarantee. Queueing clients poll pressure and give up on critical pressure. A warning at admission can be retried within the original deadline. A worker rejects expired requests before inference. The socket allows 120 seconds for the response after acceptance. Source preparation and accepted inference are outside the admission budget.
+
+Worker status includes `preloaded` if this process completed an early load and `queue_ms` for the most recently accepted search. The latter includes time waiting behind a preload. Check `embedding_loaded` for current residency.
+
 ### Memory policy
 
-When Ollama has no local model loaded, the process exits 120 seconds after the last completed search by default. Set `AFS_QWEN_IDLE_SECONDS` to an integer from 1 through 3600 in the invoking environment. The worker clears MLX scratch allocations after inference. It checks Mac memory pressure at least every two seconds while idle. A warning prevents a new model load at startup. With an Ollama model resident the client gives transient warnings up to three seconds to clear. A persistent warning releases the worker at the next idle check. Critical pressure interrupts processing between model calls. Automatic packet routing keeps file results when Qwen is unavailable. An explicit Qwen request reports an error instead of silently switching modes.
+When Ollama has no local model loaded, the process exits 120 seconds after the last completed search by default. Set `AFS_QWEN_IDLE_SECONDS` to an integer from 1 through 3600 in the invoking environment. The worker clears MLX scratch allocations after inference. It checks Mac memory pressure at least every two seconds while idle. A warning prevents a new model load at startup. The client waits for normal pressure within its admission budget, whether or not Ollama is resident. A persistent warning releases the worker at the next idle check. Critical pressure interrupts processing between model calls. Automatic packet routing keeps file results when Qwen is unavailable. An explicit Qwen request reports an error instead of silently switching modes.
 
 The worker reads only `GET /api/ps` on `127.0.0.1:11434` to check Ollama residency. It sends no queries to Ollama and never loads or unloads Ollama models. When Ollama holds a model, Qwen keeps both encoders for a burst of searches. After six idle seconds it releases the embedding model. After twenty idle seconds it exits. A shorter configured timeout wins. A warning during a search can release the embedding model as soon as the vector comparisons finish. The next query recreates it lazily. A timeout or invalid Ollama response selects the shorter retention policy. A refused connection means Ollama is absent.
 

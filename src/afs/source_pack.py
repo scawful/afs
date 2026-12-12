@@ -183,6 +183,8 @@ def build_packet(
     root = root.resolve(strict=True)
     if len(query) > 2048:
         raise ValueError("Use a task of at most 2048 characters")
+    if qwen:
+        QwenRetrieval.preload()
     contents: dict[str, bytes] = {}
     docs = _snapshot(root, config, roots or [], contents)
     terms = _concepts(query)

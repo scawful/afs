@@ -12,18 +12,21 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 
 from .hybrid_search import HybridSearchHit
-from .index_storage import atomic_write_text, index_file_lock
+from .index_storage import IndexLockTimeout, atomic_write_text, index_file_lock
 from .path_safety import assert_no_linklike_components
 from .qwen_cache import PassageCache, model_identity
 from .qwen_retrieval import EMBEDDING, MLX_INT8, RERANKER, QwenRetrieval
 
 MAX_BYTES = 1024 * 1024
+QUEUE_SECONDS = 20
 SHARED_IDLE = 20
 EMBEDDING_IDLE = 6
 
@@ -63,17 +66,22 @@ def _idle_policy(model, elapsed, idle, resident):
     return idle - elapsed
 
 
-def _wait_for_normal():
-    # A load spike can clear between Ollama startup and the first search.
-    # Never start under warning or delay a critical-pressure response.
-    level = _pressure()
-    if level == 2 and _ollama_resident() is True:
-        deadline = time.monotonic() + 3
-        while level == 2 and time.monotonic() < deadline:
-            time.sleep(0.15)
-            level = _pressure()
-    if level != 1:
-        raise RuntimeError("Mac memory pressure prevents Qwen startup")
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("Qwen queue deadline exceeded while waiting for worker or memory pressure")
+    return remaining
+
+
+def _wait_for_normal(deadline):
+    while True:
+        remaining = _remaining(deadline)
+        level = _pressure()
+        if level == 1:
+            return
+        if level != 2:
+            raise RuntimeError("Mac memory pressure prevents Qwen startup")
+        time.sleep(min(0.15, remaining))
 
 
 def _pressure() -> int:
@@ -172,11 +180,18 @@ def _read(stream):
 
 def _request(path, payload):
     with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(120)
+        deadline = payload.get("deadline") if isinstance(payload, dict) else None
+        conn.settimeout(_remaining(deadline) if deadline else 120)
         conn.connect(str(path))
         _send(conn, payload)
         with conn.makefile("rb") as stream:
-            return _read(stream)
+            if deadline:
+                conn.settimeout(_remaining(deadline))
+            response = _read(stream)
+            if response.get("accepted"):
+                conn.settimeout(_remaining(deadline) if payload.get("preload") else 120)
+                return _read(stream)
+            return response
 
 
 def _launch():
@@ -195,35 +210,81 @@ def _launch():
     )
 
 
+def preload():
+    """Race explicit search preparation without passing a query or blocking callers."""
+    def start():
+        try:
+            folder = _directory()
+            if _pressure() != 1 or (folder / "worker.sock").exists():
+                return
+            key, _ = _settings()
+            _exchange(folder, {"key": key, "preload": True})
+        except (OSError, RuntimeError, ValueError):
+            # The real request handles unavailable weights, contention and pressure.
+            return
+
+    threading.Thread(target=start, daemon=True, name="qwen-preload").start()
+
+
+@contextmanager
+def _admission(folder, deadline, speculative):
+    # Poll the cross-process lock so critical pressure interrupts queued clients.
+    with ExitStack() as stack:
+        while True:
+            if speculative:
+                if _pressure() != 1:
+                    raise RuntimeError("Skipping preload under pressure")
+            else:
+                _wait_for_normal(deadline)
+            try:
+                stack.enter_context(index_file_lock(folder / "client.lock", timeout=0))
+            except IndexLockTimeout:
+                if speculative:
+                    raise
+                time.sleep(min(0.05, _remaining(deadline)))
+            else:
+                break
+        yield
+
+
 def _exchange(folder, request):
     path = folder / "worker.sock"
-    # Serialize launch and use across short-lived AFS and Relay clients.
-    with index_file_lock(folder / "client.lock", timeout=35):
-        _wait_for_normal()
-        deadline = time.monotonic() + 15
+    started = time.monotonic()
+    deadline = started + QUEUE_SECONDS
+    speculative = request.get("preload", False)
+    payload = {**request, "deadline": deadline, "queued": started}
+    with _admission(folder, deadline, speculative):
         child = None
         retried = False
-        while time.monotonic() < deadline:
-            if _pressure() != 1:
-                raise RuntimeError("Mac memory pressure prevents Qwen startup")
+        while True:
+            if speculative:
+                if _pressure() != 1:
+                    return {}
+            else:
+                _wait_for_normal(deadline)
             try:
-                response = _request(path, request)
+                response = _request(path, payload)
             except (ConnectionResetError, BrokenPipeError):
-                # The idle worker can retire between connect and the first read.
                 if retried:
                     raise
                 retried = True
                 child = None
             except (FileNotFoundError, ConnectionRefusedError):
                 if child is None:
-                    child = _launch()
+                    if _pressure() == 1:
+                        child = _launch()
                 elif child.poll() is not None:
-                    raise RuntimeError("Local Qwen worker failed to start") from None
+                    if child.returncode:
+                        raise RuntimeError("Local Qwen worker failed to start") from None
+                    child = None
             else:
-                if not response.get("restart"):
+                if response.get("retry_pressure") or response.get("restart"):
+                    if speculative:
+                        return {}
+                    child = None
+                else:
                     return response
-            time.sleep(0.05)
-        raise RuntimeError("Timed out starting local Qwen worker")
+            time.sleep(min(0.05, _remaining(deadline)))
 
 
 def rank_remote(query, candidates, limit):
@@ -298,6 +359,8 @@ def _handle(conn, model, key, count, resident, idle):
         cache = vars(model).get("passage_cache")
         if cache:
             status["passage_cache"] = {"hits": cache.hits, "misses": cache.misses, "errors": cache.errors}
+        status["preloaded"] = getattr(model, "preloaded", False)
+        status["queue_ms"] = getattr(model, "queue_ms", None)
         if count:
             status["precision"] = getattr(model.reranker, "precision", None)
             status["mlx_active_bytes"] = model.reranker.mx.get_active_memory()
@@ -306,9 +369,23 @@ def _handle(conn, model, key, count, resident, idle):
         return {"stopped": True}, True
     if not isinstance(data, dict) or data.get("key") != key:
         return {"restart": True}, True
-    if _pressure() != 1:
+    level = _pressure()
+    if level == 2:
+        return {"retry_pressure": True}, True
+    if level != 1:
         return {"error": "Qwen released due to Mac memory pressure"}, True
     try:
+        if "deadline" in data:
+            if time.monotonic() >= data["deadline"]:
+                return {"error": "Qwen queue deadline exceeded"}, False
+            _send(conn, {"accepted": True})
+        if data.get("preload"):
+            # Leave the reranker lazy. Only the query encoder is needed first.
+            _ = model.embedding
+            model.preloaded = True
+            return {"preloaded": True}, _pressure() != 1
+        if "queued" in data:
+            model.queue_ms = round((time.monotonic() - data["queued"]) * 1000, 1)
         shared = resident is not False
         results = _rank(model, data, shared=shared)
         if shared and _pressure() != 1:
@@ -357,6 +434,8 @@ def _serve(folder, model, key, idle):
                 with conn:
                     try:
                         response, retire = _handle(conn, model, key, count, resident, idle)
+                        if response.get("preloaded"):
+                            last_use = time.monotonic()
                         if "results" in response:
                             count += 1
                             last_use = time.monotonic()

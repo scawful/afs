@@ -36,6 +36,7 @@ def test_worker_keeps_paths_and_existing_signals_local(monkeypatch):
 def test_pressure_prevents_start(monkeypatch, tmp_path, level):
     monkeypatch.setattr(worker, "_ollama_resident", lambda: False)
     monkeypatch.setattr(worker, "_pressure", lambda: level)
+    monkeypatch.setattr(worker, "QUEUE_SECONDS", 0.02)
     monkeypatch.setattr(worker, "_launch", lambda: pytest.fail("started under pressure"))
     with pytest.raises(RuntimeError, match="pressure"):
         worker._exchange(tmp_path, {})
@@ -69,9 +70,11 @@ def test_socket_lifecycle(tmp_path, monkeypatch, reason):
     server = threading.Thread(target=worker._serve, args=(folder, model, "k", 0.5 if reason == "idle" else 10), daemon=True)
     server.start()
     for _ in range(100):
-        if path.exists():
-            break
-        time.sleep(0.005)
+        try:
+            if worker._request(path, "status")["running"]:
+                break
+        except (ConnectionRefusedError, FileNotFoundError):
+            time.sleep(0.005)
     assert path.stat().st_mode & 0o777 == 0o600
     req = {"key": "k", "query": "question", "docs": [["p", "hello", 1]], "limit": 1}
     for _ in range(2):
@@ -171,9 +174,9 @@ def test_warning_recovery_and_critical_cutoff(monkeypatch):
     monkeypatch.setattr(worker, "_ollama_resident", lambda: True)
     levels = iter([2, 1, 2, 4])
     monkeypatch.setattr(worker, "_pressure", lambda: next(levels))
-    worker._wait_for_normal()
+    worker._wait_for_normal(time.monotonic() + 1)
     with pytest.raises(RuntimeError, match="pressure"):
-        worker._wait_for_normal()
+        worker._wait_for_normal(time.monotonic() + 1)
 
 
 def test_warning_drops_embedding_before_rerank(monkeypatch):
@@ -249,3 +252,96 @@ def test_precision_selection_requires_both_models(monkeypatch, tmp_path):
     assert worker._worker_root() == home / "custom"
     with pytest.raises(ValueError, match="precision"):
         worker._select("int4")
+
+
+def test_lock_wait_bounded_and_interruptible(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "QUEUE_SECONDS", 0.06)
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+    with worker.index_file_lock(tmp_path / "client.lock"):
+        with pytest.raises(RuntimeError, match="deadline"):
+            worker._exchange(tmp_path, {})
+        monkeypatch.setattr(worker, "_pressure", lambda: 4)
+        with pytest.raises(RuntimeError, match="pressure"):
+            worker._exchange(tmp_path, {})
+
+
+def test_retry_warning_shares_deadline(tmp_path, monkeypatch):
+    deadlines = []
+
+    def request(path, payload):
+        deadlines.append(payload["deadline"])
+        if len(deadlines) == 1:
+            return {"retry_pressure": True}
+        return {"results": []}
+
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+    monkeypatch.setattr(worker, "_request", request)
+    assert worker._exchange(tmp_path, {}) == {"results": []}
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+
+
+def test_preload_control_has_no_query(tmp_path, monkeypatch):
+    done = threading.Event()
+    requests = []
+    monkeypatch.setattr(worker, "_directory", lambda: tmp_path)
+    monkeypatch.setattr(worker, "_settings", lambda: ("test", 20))
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+
+    def exchange(folder, payload):
+        requests.append(payload)
+        done.set()
+
+    monkeypatch.setattr(worker, "_exchange", exchange)
+    worker.preload()
+    assert done.wait(2)
+    assert requests == [{"key": "test", "preload": True}]
+
+
+def test_preload_and_expired_admission(monkeypatch):
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+    model = QwenRetrieval()
+    model.__dict__["embedding"] = object()
+    for delta in (-1, 10):
+        server, client = socket.socketpair()
+        with server, client:
+            worker._send(client, {"key": "k", "deadline": time.monotonic() + delta, "preload": True})
+            response, retire = worker._handle(server, model, "k", 0, True, 20)
+            assert not retire
+            if delta < 0:
+                assert "deadline" in response["error"]
+                assert not hasattr(model, "preloaded")
+            else:
+                with client.makefile("rb") as stream:
+                    assert worker._read(stream) == {"accepted": True}
+                assert response["preloaded"] and model.preloaded
+                assert "reranker" not in vars(model)
+
+
+def test_two_clients_serialize_while_preload_skips(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def request(path, payload):
+        calls.append(payload["key"])
+        if payload["key"] == "first":
+            entered.set()
+            assert release.wait(2)
+        return {"results": []}
+
+    monkeypatch.setattr(worker, "_request", request)
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(worker._exchange, tmp_path, {"key": "first"})
+        assert entered.wait(2)
+        try:
+            with pytest.raises(worker.IndexLockTimeout):
+                worker._exchange(tmp_path, {"key": "speculative", "preload": True})
+            second = pool.submit(worker._exchange, tmp_path, {"key": "second"})
+            assert calls == ["first"]
+        finally:
+            release.set()
+        assert first.result() == second.result() == {"results": []}
+    assert calls == ["first", "second"]

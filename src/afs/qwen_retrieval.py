@@ -164,6 +164,18 @@ class QwenRetrieval:
     def query_vector(self, query: str) -> list[float]:
         return self.embedding.vector(f"{QWEN3_QUERY_INSTRUCTION} {query}")
 
+    @staticmethod
+    def worker_enabled() -> bool:
+        default = "1" if os.getenv("AFS_ROOT") else "0"
+        return sys.platform == "darwin" and os.getenv("AFS_QWEN_WORKER", default) == "1"
+
+    @classmethod
+    def preload(cls) -> None:
+        if cls.worker_enabled():
+            from .qwen_worker import preload
+
+            preload()
+
     def rank(
         self,
         query: str,
@@ -178,10 +190,7 @@ class QwenRetrieval:
             return []
         # Full semantic search already owns an encoder for index/query vectors.
         # Keep that path in-process to avoid loading a second embedding model.
-        if (
-            not indexed and sys.platform == "darwin"
-            and os.getenv("AFS_QWEN_WORKER", "1" if os.getenv("AFS_ROOT") else "0") == "1"
-        ):
+        if not indexed and self.worker_enabled():
             from .qwen_worker import rank_remote
 
             return rank_remote(query, candidates, limit)
