@@ -141,3 +141,12 @@ def test_v2_agent_job_promotion_creates_visible_common_handoff(tmp_path: Path) -
         "ready to review" in item
         for item in bootstrap["handoff"]["accomplished"]
     )
+
+
+def test_inbox_age_tolerates_padding_on_offset_timestamp() -> None:
+    from afs.agent_job_inbox import _age_seconds
+
+    now = datetime(2026, 3, 1, 23, tzinfo=timezone.utc)
+    assert _age_seconds(" \t2026-03-02T01:30:00+03:00\n", now) == 1800
+    assert _age_seconds(" 2026-02-29T00:00:00Z ", now) is None
+    assert _age_seconds(" \t", now) is None

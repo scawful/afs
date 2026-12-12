@@ -210,8 +210,6 @@ module = [
     "afs.agent.hooks",
     "afs.agent.tools",
     "afs.agent_context",
-    "afs.agent_job_inbox",
-    "afs.agent_job_status",
     "afs.agent_manifest",
     "afs.agent_registry",
     "afs.agents.context_audit",
