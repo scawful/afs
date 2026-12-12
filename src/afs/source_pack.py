@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import subprocess
@@ -11,7 +10,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
-from . import handler_index, python_links
+from . import handler_index, passages, python_links, swift_links
 from .hybrid_search import HybridSearchHit
 from .index_policy import ignore_matches, load_ignore_file
 from .packet_index import search_snapshot
@@ -317,6 +316,7 @@ def build_packet(
         anchors = [allowed[h.relative_path] for h in anchors if h.relative_path in allowed]
     intents = terms | _concepts(" ".join(focus or []))
     links = python_links.linked_hits(root, contents, code, intents, _concepts)
+    links.extend(swift_links.linked_hits(root, contents, code, intents, _concepts))
     if links:
         # Preserve the three strongest lexical matches and their original excerpts.
         code = _interleave([code[:3] + links + code[3:]])
@@ -353,51 +353,16 @@ def build_packet(
     picks = _cover(code, anchors, slots)
     if refs and _reserve_reference(refs[0], picks, slots, intents, links):
         picks = _cover(code, anchors, slots - 1) + refs[:1]
-    sections = [header]
-    entries = []
-    for i, hit in enumerate(picks):
-        category = "Reference" if hit.relative_path in docs else "Source"
-        label = f"{category}  {hit.relative_path}:{hit.line_start}-{hit.line_end}\n"
-        left = budget - len("\n\n".join(sections))
-        room = (
-            left // (len(picks) - i)
-            - len(label)
-            - 2
-            - (len(str(hit.line_end)) - len(str(hit.line_start)))
-        )
-        if room < 24:
-            continue
-        # Read the already-filtered snapshot so code indentation survives.
-        data = contents[hit.relative_path]
-        lines = data.decode("utf-8", errors="replace").splitlines()
-        first = hit.line_start
-        passage = lines[first - 1 : hit.line_end]
-        if len("\n".join(passage)) > room and terms and passage:
-            center = max(
-                range(len(passage)),
-                key=lambda j: len(terms & _concepts(passage[j])),
-            )
-            offset = max(0, center - 2)
-            while offset < center and len("\n".join(passage[offset : center + 1])) > room:
-                offset += 1
-            passage = passage[offset:]
-            first += offset
-        snippet = "\n".join(passage)
-        if len(snippet) > room:
-            snippet = snippet[: room - 1].rstrip() + "…"
-        last = first + snippet.count("\n")
-        label = f"{category}  {hit.relative_path}:{first}-{last}\n"
-        sections.append(label + snippet)
-        entries.append(
-            {
-                "kind": category,
-                "path": hit.relative_path,
-                "sha256": hashlib.sha256(data).hexdigest(),
-                "start": first,
-                "end": last,
-                "excerpt": snippet,
-            }
-        )
+    # A second focus may have selected a generic passage in the registry
+    # before the exact registration reached its turn. Keep the ranked path.
+    registrations = {
+        h.relative_path: h for h in reversed(direct + related)
+        if "make_unique<" in h.text_preview and h.doc_id.startswith("handler:")
+    }
+    picks = [registrations.get(h.relative_path, h) for h in picks]
+    sections, entries = passages.render(
+        header, picks, contents, docs, query, focus or [], budget, _concepts,
+    )
     if not entries:
         sections.append("No matching evidence in the selected files.")
     return {

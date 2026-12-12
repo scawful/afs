@@ -133,7 +133,7 @@ afs context packet --incremental --local-qwen \
   'How does the packet command decide whether to rerank?'
 ```
 
-The main question and each focused search share a filtered snapshot. Results take turns in focus order, with the main question last in each round. The first passage selected for each file wins. The merged code list has at most 12 files. When enabled, Qwen ranks that list once against the main question. The main question still determines reference selection. The packet keeps its existing entry and character limits.
+The main question and each focused search share a filtered snapshot. Results take turns in focus order, with the main question last in each round. The first passage for each file supplies the ranking input. The final excerpt can move to more relevant lines in that file. The merged code list has at most 12 files. When enabled, Qwen ranks that list once against the main question. The main question still determines reference selection. The packet keeps its existing entry and character limits.
 
 Focused searches cost extra lexical lookups and may displace useful context. Use ordinary search for a single topic. For cross-project questions, run a separate packet in each checkout with relevant terms for that project. Each call stays within its own source scope.
 
@@ -150,3 +150,11 @@ A relevant reference still fills an unused slot. In a full packet, asking for do
 Packet search can follow a single Python call from the first six code candidates to a definition in the same filtered snapshot. It recognizes direct imports, aliases, dotted module names and explicit relative imports. At least two query concepts must match the called symbol. When a top-three result defines the called symbol, AFS can also recover its caller from the first 12 candidates. Up to two linked files can join the 12-file shortlist after the first three hits. The parser reads at most 2 MB of caller and definition sources per packet. It never imports or runs the searched code.
 
 These are static hints. Ambiguous absolute module suffixes, dynamic dispatch, re-exports, nested definitions and unsupported syntax may leave links unresolved. Local shadowing can produce false matches. Verify the excerpt before relying on a link.
+
+### Linked Swift methods and source passages
+
+Packet search follows simple Swift calls from the first six candidates. It can link a typed parameter or a static receiver to a method in a struct, class, enum, actor or extension when the question mentions both type and member concepts. It skips duplicate definitions and scans up to 4 MB of filtered Swift sources for definitions. It does not invoke a compiler. Inference, overloads, shadowed variables, comments and nested types can produce misses or false links.
+
+After ranking, AFS uses Python syntax trees and Swift and C++ declaration patterns to select useful source lines. A short handler that delegates to a named C++ function in the same file can include that helper. A unique small Python handler for an explicitly named operation can be shown in full. Other files get one or more windows around query matches. Registration lines, short files and larger implementations share the character budget according to their available content and ranking. Each excerpt is capped at 2,200 characters for Relay.
+
+In JSON, `start` and `end` bound the excerpt. Use `ranges` for the exact included one-based line intervals. A continuation label such as `… [lines 51-57]` indicates a gap. A trailing ellipsis can mark a truncated individual line. Treat the text as evidence to verify against the source. Distinct ranges are not consecutive statements.

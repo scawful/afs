@@ -419,3 +419,105 @@ def test_python_links_recover_a_lower_ranked_caller(repo):
     assert linked_hits(repo, data, hits, {"load", "inventory"}, _concepts) == [hits[-1]]
     data["src/lib.py"] = b"def unrelated(): pass"
     assert not linked_hits(repo, data, hits, {"load", "inventory"}, _concepts)
+
+
+def test_passage_ranges_reconstruct_distant_python_branches(repo):
+    source = (
+        "def choose_channel(mode):\n    if mode == 'offline': return cached_inventory()\n"
+        + "    keep_going()\n" * 100
+        + "    return refresh_inventory(mode)\n"
+    )
+    (repo / "src/other.py").write_text(source)
+    packet = build_packet(repo, "choose channel offline cached_inventory refresh_inventory",
+                          AFSConfig(), roots=["src/other.py"], budget=610)
+    entry = packet["entries"][0]
+    assert "cached_inventory()" in entry["excerpt"]
+    assert "refresh_inventory(mode)" in entry["excerpt"]
+    assert len(entry["ranges"]) >= 2
+    assert len(packet["packet"]) <= 610
+    for start, end in entry["ranges"]:
+        assert "\n".join(source.splitlines()[start - 1:end]) in entry["excerpt"]
+
+
+def test_swift_typed_calls_and_scope(repo):
+    from types import SimpleNamespace
+
+    from afs.source_pack import _concepts
+    from afs.swift_links import linked_hits
+
+    data = {
+        "src/Action.swift": b"func open(_ m: Menu) { m.select() }",
+        "src/Model.swift": b"struct Menu {\n  func select() { commit() }\n}",
+    }
+    hits = [SimpleNamespace(relative_path="src/Action.swift")]
+
+    def links():
+        return linked_hits(repo, data, hits, {"menu", "select"}, _concepts)
+
+    assert [(h.relative_path, h.line_start) for h in links()] == [("src/Model.swift", 2)]
+    data["src/Extra.swift"] = b"extension Menu {\n  func select(item: Int) {}\n}"
+    assert not links()
+    data.pop("src/Extra.swift")
+    data.pop("src/Model.swift")
+    assert not links()
+
+
+def test_adaptive_space_and_hard_caps():
+    from afs.passages import Plan, allocate
+
+    short = Plan(["register(Handler)"], [0], 0.3)
+    long = Plan(["work()" for _ in range(500)], [0], 1.5)
+    small, large = allocate([short, long], 1200)
+    assert small < 30 and large > 1150 and small + large <= 1200
+    assert max(allocate([long, long], 15000)) <= 2200
+
+
+def test_header_without_recognized_functions(repo):
+    (repo / "src/defines.h").write_text("#define INVENTORY_MAX 12\n")
+    subprocess.run(["git", "-C", str(repo), "add", "src/defines.h"], check=True)
+    result = build_packet(repo, "inventory", AFSConfig(), roots=["src/defines.h"])
+    assert result["entries"][0]["excerpt"] == "#define INVENTORY_MAX 12"
+
+
+def test_delegating_cpp_handler_can_include_earlier_helper():
+    from types import SimpleNamespace
+
+    from afs.passages import _excerpt, _plan
+    from afs.source_pack import _concepts
+
+    lines = [
+        "Status ReadItems() {", "  return inventory.list_items();", "}",
+        *(["// unrelated"] * 50), "Status ListCommandHandler::Execute() {",
+        "  return ReadItems();", "}",
+    ]
+    hit = SimpleNamespace(relative_path="demo.cc", doc_id="handler:demo.cc:54",
+                          line_start=54, line_end=56)
+    plan = _plan(hit, lines, _concepts, _concepts("inventory list items"), set(), set())
+    text, ranges = _excerpt(plan, 375)
+    assert "inventory.list_items()" in text and "ListCommandHandler::Execute" in text
+    assert len(ranges) == 2
+
+
+def test_named_protocol_operation_keeps_short_python_body(repo):
+    source = (
+        "def _tool_inventory_list(manager):\n"
+        "    items = manager.read()\n"
+        "    return sorted(items)\n"
+        + "\n# inventory list manager status\n" * 40
+    )
+    (repo / "src/other.py").write_text(source)
+    packet = build_packet(repo, "Which manager handles inventory.list?", AFSConfig(),
+                          roots=["src/other.py"], budget=512)
+    entry = packet["entries"][0]
+    assert entry["ranges"] == [(1, 3)]
+    assert "return sorted(items)" in entry["excerpt"]
+
+
+def test_requested_field_mapping_stays_together(repo):
+    lines = ["# unrelated field mapping\n"] * 90
+    lines += ["    ORIGIN_X=west,\n", "    ORIGIN_Y=north,\n"]
+    lines += ["# unrelated field mapping\n"] * 90
+    (repo / "src/other.py").write_text("".join(lines))
+    packet = build_packet(repo, "Which field mapping assigns ORIGIN_X and ORIGIN_Y?",
+                          AFSConfig(), roots=["src/other.py"], budget=512)
+    assert "ORIGIN_X=west,\n    ORIGIN_Y=north," in packet["packet"]
