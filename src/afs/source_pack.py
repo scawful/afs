@@ -318,7 +318,8 @@ def build_packet(
     links = python_links.linked_hits(root, contents, code, intents, _concepts)
     links.extend(swift_links.linked_hits(root, contents, code, intents, _concepts))
     seeds = _interleave([direct + related + links + code[:3]])
-    links.extend(dependency_links.follow(root, contents, seeds, intents, _concepts))
+    delegates = dependency_links.follow(root, contents, seeds, intents, _concepts)
+    links.extend(delegates)
     if links:
         # Preserve the three strongest lexical matches and their original excerpts.
         code = _interleave([code[:3] + links + code[3:]])
@@ -361,7 +362,9 @@ def build_packet(
         h.relative_path: h for h in reversed(direct + related)
         if "make_unique<" in h.text_preview and h.doc_id.startswith("handler:")
     }
-    picks = [registrations.get(h.relative_path, h) for h in picks]
+    destinations = {h.relative_path: h for h in delegates}
+    destinations.update(registrations)
+    picks = [destinations.get(h.relative_path, h) for h in picks]
     sections, entries = passages.render(
         header, picks, contents, docs, query, focus or [], budget, _concepts,
     )

@@ -683,3 +683,16 @@ def test_follow_returned_module_member_with_local_import(repo):
         "src/store.py": b"def count():\n    return 3",
     }
     assert follow(repo, data, seeds, _concepts("count widgets"), _concepts)[0].line_start == 1
+
+
+def test_return_link_recenters_a_lexical_match_already_in_the_packet(repo):
+    (repo / "src/other.py").write_text(
+        "from .stock import lookup\ndef inventory_report():\n    return lookup()\n"
+    )
+    (repo / "src/stock.py").write_text(
+        "def lookup():\n    return 42\n" + "# unrelated\n" * 80 +
+        "def explain():\n    return 'inventory report inventory report'\n"
+    )
+    subprocess.run(["git", "add", "src/stock.py"], cwd=repo, check=True)
+    result = build_packet(repo, "inventory report", AFSConfig(), roots=["src"], budget=720)
+    assert any(e["path"] == "src/stock.py" and "def lookup" in e["excerpt"] for e in result["entries"])

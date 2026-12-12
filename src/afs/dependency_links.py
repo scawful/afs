@@ -71,7 +71,12 @@ def follow(
             line_end=start + len(lines) - 1,
         )
 
-    occupied = {h.relative_path for h in seeds}
+    # Lexical hits can already include the right file with an unrelated window.
+    occupied = {
+        h.relative_path
+        for h in seeds
+        if getattr(h, "doc_id", "").startswith(("handler:", "python:", "swift:"))
+    }
     for hit in seeds[:8]:
         path = hit.relative_path
         if path.endswith((".cc", ".cpp")) and hit.doc_id.startswith("handler:"):
@@ -134,7 +139,7 @@ def follow(
                     for p in modules.get(Path(suffix).name, [])
                     if p == suffix or p.endswith("/" + suffix)
                 ]
-            if len(paths) != 1 or paths[0] in occupied or paths[0] in found:
+            if len(paths) != 1 or paths[0] == path or paths[0] in occupied or paths[0] in found:
                 continue
             target = paths[0]
             if len(contents[target]) > remaining:
