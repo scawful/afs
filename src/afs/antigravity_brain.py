@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .core import worktree_main_root
+
 DEFAULT_BRAIN_ROOT = Path.home() / ".gemini" / "antigravity" / "brain"
 ARTIFACT_ORDER = ("handoff.md", "walkthrough.md", "task.md", "implementation_plan.md")
 MAX_IMPORT_CHARS = 20000
@@ -71,17 +73,6 @@ def _artifact_files(directory: Path) -> list[str]:
     return sorted(names, key=lambda name: (order.get(name, len(order)), name))
 
 
-def _worktree_main_root(marker: Path) -> Path | None:
-    """Map a linked worktree's ``.git`` file to its main checkout."""
-    text = _read(marker).strip()
-    if not text.startswith("gitdir:"):
-        return None
-    gitdir = Path(text.removeprefix("gitdir:").strip())
-    if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
-        return None
-    return gitdir.parent.parent.parent
-
-
 def _git_root(path: Path, cache: dict[Path, Path | None]) -> Path | None:
     visited: list[Path] = []
     current = path
@@ -92,7 +83,7 @@ def _git_root(path: Path, cache: dict[Path, Path | None]) -> Path | None:
         visited.append(current)
         marker = current / ".git"
         if marker.is_file():
-            root = _worktree_main_root(marker) or current
+            root = worktree_main_root(marker) or current
             break
         if marker.exists():
             root = current
