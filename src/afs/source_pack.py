@@ -10,7 +10,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
-from . import handler_index, passages, python_links, swift_links
+from . import dependency_links, handler_index, passages, python_links, swift_links
 from .hybrid_search import HybridSearchHit
 from .index_policy import ignore_matches, load_ignore_file
 from .packet_index import search_snapshot
@@ -317,6 +317,8 @@ def build_packet(
     intents = terms | _concepts(" ".join(focus or []))
     links = python_links.linked_hits(root, contents, code, intents, _concepts)
     links.extend(swift_links.linked_hits(root, contents, code, intents, _concepts))
+    seeds = _interleave([direct + related + links + code[:3]])
+    links.extend(dependency_links.follow(root, contents, seeds, intents, _concepts))
     if links:
         # Preserve the three strongest lexical matches and their original excerpts.
         code = _interleave([code[:3] + links + code[3:]])
@@ -399,5 +401,11 @@ def packet_command(args: argparse.Namespace) -> int:
         limit=args.limit,
         cache=Path.home() / ".local/state/afs/packets" if args.incremental else None,
     )
-    print(json.dumps(result, ensure_ascii=False) if args.json else result["packet"])
+    output = result["packet"]
+    if getattr(args, "grounded", False):
+        from .grounded_answers import extract
+
+        result["grounded"] = extract(args.task, result["entries"])
+        output = result["grounded"]["answer"]
+    print(json.dumps(result, ensure_ascii=False) if args.json else output)
     return 0

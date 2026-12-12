@@ -164,3 +164,19 @@ In JSON, `start` and `end` bound the excerpt. Use `ranges` for the exact include
 After choosing the first windows, AFS checks which search and focus terms are still missing from each source excerpt. It looks for matching operations and follows simple local assignments, branch conditions and outcomes up to 24 lines back and eight lines forward. It can include up to two additional groups of related statements, preserving the original search centers and a match for each previously covered term. Surrounding lines can be displaced. The file list and character budget stay fixed.
 
 This pass uses the same filtered bytes without another model request. It skips references, fixed ranges, clipped lines, files over 30,000 lines and allocations under 260 characters. Names and indentation are heuristics. They cannot prove scope, control flow or whether an answer is complete. Check the returned line intervals when citing a condition and its effect.
+
+### Following return values across files
+
+Packet retrieval can follow a query-matched Python wrapper to an imported function even when the question omits its name. It recognizes a direct return, an awaited call or an immediately returned assignment. An indexed C++ command handler can also lead to a unique free-function implementation when the returned call matches the query. The extra pass contributes at most two links and only uses files already in the filtered snapshot. Python parsing and potential C++ definitions share a 2 MB budget, with at most 32 MB of C++ data scanned for names. These are static hints. Conditional imports, overloaded functions, shadowing, namespaces and indirect dispatch can give ambiguous or incomplete results.
+
+### Cited source answers
+
+From a checkout with a packet profile, run
+
+```sh
+afs context packet --grounded --json 'Which conditions enable whole-project search?'
+```
+
+The optional `--grounded` step needs a locally installed Ollama `gemma3:4b`. Combine it with `--local-qwen` to rerank first. Plain packet retrieval never starts Gemma. The extractor sends the question and numbered packet lines only to loopback, requests an 8,192-token context and releases the model after the response. It rejects clipped output, unknown IDs and unexpected response fields.
+
+The model selects up to 12 line IDs. AFS reconstructs the exact text, path, source digest and one-based line number in `grounded.facts`. A separate query-based selection can supply up to 12 related lines in `grounded.context`. The plain-text answer lists the cited lines and labels added context. An empty selection reports insufficient evidence. No generated prose is accepted as evidence. A correct citation establishes provenance only. Check surrounding conditions, call sites and file revisions before drawing conclusions. The original packet remains available in JSON.

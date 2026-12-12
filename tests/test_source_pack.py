@@ -587,3 +587,99 @@ def test_followup_retains_the_source_of_an_iterated_collection():
         lines, [(1, 3)], [1, 2], {"resolve"}, lambda s: set(s.replace("()", "").split()), 280
     )
     assert "const auto items = collect();" in _join(lines, spans)
+
+
+def test_delegation_follows_returned_value_in_filtered_snapshot(repo):
+    from types import SimpleNamespace
+
+    from afs.dependency_links import follow
+    from afs.source_pack import _concepts
+
+    seeds = [SimpleNamespace(relative_path="src/report.py")]
+    caller = b"from .store import fetch as get\ndef inventory_report():\n    rows = get()\n    return rows\n"
+    data = {"src/report.py": caller, "src/store.py": b"def fetch():\n    return 42\n"}
+    terms = _concepts("inventory report")
+    hits = follow(repo, data, seeds, terms, _concepts)
+    assert [h.relative_path for h in hits] == ["src/store.py"]
+    data["src/report.py"] = caller.replace(b"report()", b"report(get)")
+    assert not follow(repo, data, seeds, terms, _concepts)
+    data["src/report.py"] = caller
+    del data["src/store.py"]
+    assert not follow(repo, data, seeds, terms, _concepts)
+
+
+def test_packet_includes_delegated_definition_without_symbol_in_question(repo):
+    (repo / "src/other.py").write_text(
+        "from .stock import lookup\ndef inventory_report():\n    return lookup()\n"
+    )
+    (repo / "src/stock.py").write_text("def lookup():\n    return 42\n")
+    subprocess.run(["git", "add", "src/stock.py"], cwd=repo, check=True)
+    result = build_packet(repo, "inventory report", AFSConfig(), roots=["src"])
+    assert any(e["path"] == "src/stock.py" and "return 42" in e["excerpt"] for e in result["entries"])
+
+
+def test_command_handler_follows_only_a_unique_cpp_delegate(repo):
+    from types import SimpleNamespace
+
+    from afs.dependency_links import follow
+    from afs.source_pack import _concepts
+
+    hit = SimpleNamespace(relative_path="main.cc", doc_id="handler:main.cc:2",
+                          text_preview="return RenderDungeon(req);")
+    data = {"main.cc": b"", "helper.cc": b"Status RenderDungeon(Request req) {\n}\n"}
+    terms = _concepts("render dungeon")
+    assert follow(repo, data, [hit], terms, _concepts)[0].relative_path == "helper.cc"
+    data["duplicate.cc"] = data["helper.cc"]
+    assert not follow(repo, data, [hit], terms, _concepts)
+
+
+def test_grounded_answers_use_only_exact_lines_and_disjoint_ranges():
+    from afs.grounded_answers import compose, evidence_rows
+
+    entry = {"path": "module.py", "sha256": "abc", "ranges": [[2, 3], [19, 19]],
+             "excerpt": "if eligible:\n    return 5\n… [lines 19-19]\nreturn 10"}
+    rows = evidence_rows([entry])
+    result = compose(rows, {"lines": [3, 2, 2]})
+    assert result["answer"] == "[module.py:3]     return 5\n[module.py:19] return 10"
+    assert result["facts"][0]["sha256"] == "abc"
+    assert not compose(rows, {"lines": []})["facts"]
+    for bad in ([0], [4], [True], ["2"], [-1], [1] * 13):
+        with pytest.raises(ValueError):
+            compose(rows, {"lines": bad})
+    with pytest.raises(ValueError):
+        compose(rows, {"lines": [1], "answer": "invented"})
+    with pytest.raises(ValueError):
+        evidence_rows([{**entry, "ranges": [[2, 3], [10, 10]]}])
+    assert not evidence_rows([{**entry, "ranges": [[1, 1]], "excerpt": "partial…"}])
+
+
+def test_grounded_context_preserves_selection_and_abstention():
+    from afs.grounded_answers import balance
+
+    rows = [
+        {"text": "show_report()", "path": "view.py", "line": 1},
+        {"text": "if count > 4: return report", "path": "store.py", "line": 42},
+        {"text": "unrelated()", "path": "ignore.py", "line": 1},
+    ]
+    assert balance(rows, rows[:1], "report count") == rows[:2]
+    assert not balance(rows, [], "report count")
+
+
+def test_grounded_packet_option_is_explicit():
+    parser = build_parser()
+    assert not parser.parse_args(["context", "packet", "query"]).grounded
+    assert parser.parse_args(["context", "packet", "--grounded", "query"]).grounded
+
+
+def test_follow_returned_module_member_with_local_import(repo):
+    from types import SimpleNamespace
+
+    from afs.dependency_links import follow
+    from afs.source_pack import _concepts
+
+    seeds = [SimpleNamespace(relative_path="src/report.py")]
+    data = {
+        "src/report.py": b"def count_widgets():\n    from . import store as s\n    return s.count()",
+        "src/store.py": b"def count():\n    return 3",
+    }
+    assert follow(repo, data, seeds, _concepts("count widgets"), _concepts)[0].line_start == 1
