@@ -214,7 +214,6 @@ module = [
     "afs.agent_job_status",
     "afs.agent_manifest",
     "afs.agent_registry",
-    "afs.agent_runs",
     "afs.agents.context_audit",
     "afs.agents.context_warm",
     "afs.agents.dashboard_export",
