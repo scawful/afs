@@ -73,7 +73,7 @@ def _remaining(deadline):
     return remaining
 
 
-def _wait_for_normal(deadline):
+def _wait_for_normal(deadline, payload=None):
     while True:
         remaining = _remaining(deadline)
         level = _pressure()
@@ -81,6 +81,8 @@ def _wait_for_normal(deadline):
             return
         if level != 2:
             raise RuntimeError("Mac memory pressure prevents Qwen startup")
+        if payload is not None:
+            payload["saw_warning"] = True
         time.sleep(min(0.15, remaining))
 
 
@@ -227,7 +229,7 @@ def preload():
 
 
 @contextmanager
-def _admission(folder, deadline, speculative):
+def _admission(folder, deadline, speculative, payload):
     # Poll the cross-process lock so critical pressure interrupts queued clients.
     with ExitStack() as stack:
         while True:
@@ -235,7 +237,7 @@ def _admission(folder, deadline, speculative):
                 if _pressure() != 1:
                     raise RuntimeError("Skipping preload under pressure")
             else:
-                _wait_for_normal(deadline)
+                _wait_for_normal(deadline, payload)
             try:
                 stack.enter_context(index_file_lock(folder / "client.lock", timeout=0))
             except IndexLockTimeout:
@@ -253,7 +255,7 @@ def _exchange(folder, request):
     deadline = started + QUEUE_SECONDS
     speculative = request.get("preload", False)
     payload = {**request, "deadline": deadline, "queued": started}
-    with _admission(folder, deadline, speculative):
+    with _admission(folder, deadline, speculative, payload):
         child = None
         retried = False
         while True:
@@ -261,7 +263,7 @@ def _exchange(folder, request):
                 if _pressure() != 1:
                     return {}
             else:
-                _wait_for_normal(deadline)
+                _wait_for_normal(deadline, payload)
             try:
                 response = _request(path, payload)
             except (ConnectionResetError, BrokenPipeError):
@@ -271,13 +273,20 @@ def _exchange(folder, request):
                 child = None
             except (FileNotFoundError, ConnectionRefusedError):
                 if child is None:
-                    if _pressure() == 1:
+                    level = _pressure()
+                    if level == 1:
                         child = _launch()
+                    elif level == 2:
+                        payload["saw_warning"] = True
+                    else:
+                        raise RuntimeError("Mac memory pressure prevents Qwen startup") from None
                 elif child.poll() is not None:
                     if child.returncode:
                         raise RuntimeError("Local Qwen worker failed to start") from None
                     child = None
             else:
+                if response.get("retry_pressure"):
+                    payload["saw_warning"] = True
                 if response.get("retry_pressure") or response.get("restart"):
                     if speculative:
                         return {}
@@ -323,7 +332,7 @@ class WorkerRetrieval(QwenRetrieval):
         return cache.vector(text, self) if cache else self(text)
 
 
-def _rank(model, data, *, shared=False):
+def _rank(model, data, *, shared=False, reranker_only=False):
     docs, query, limit = data["docs"], data["query"], data["limit"]
     if not isinstance(query, str) or not 1 <= len(docs) <= 12 or not 1 <= limit <= 10:
         raise ValueError("Invalid shortlist")
@@ -338,7 +347,8 @@ def _rank(model, data, *, shared=False):
             _drop_embedding(model)
 
     ranked = model._rank_candidates(
-        query, hits, limit, indexed=False, check_pressure=_check_critical,
+        query, hits, limit, indexed=False, reranker_only=reranker_only,
+        check_pressure=_check_critical,
         before_rerank=release_if_needed,
     )
     return [[int(hit.doc_id), hit.score, hit.signals] for hit in ranked]
@@ -359,6 +369,7 @@ def _handle(conn, model, key, count, resident, idle):
         cache = vars(model).get("passage_cache")
         if cache:
             status["passage_cache"] = {"hits": cache.hits, "misses": cache.misses, "errors": cache.errors}
+        status["mode"] = getattr(model, "shortlist_mode", None)
         status["preloaded"] = getattr(model, "preloaded", False)
         status["queue_ms"] = getattr(model, "queue_ms", None)
         if count:
@@ -379,15 +390,20 @@ def _handle(conn, model, key, count, resident, idle):
             if time.monotonic() >= data["deadline"]:
                 return {"error": "Qwen queue deadline exceeded"}, False
             _send(conn, {"accepted": True})
+        # Treat an unreachable residency probe conservatively. A queued warning
+        # stays attached to this search even after normal pressure returns.
+        shared = resident is not False
+        lean = shared or bool(data.get("saw_warning"))
+        if lean:
+            _drop_embedding(model)
+        model.shortlist_mode = "reranker-only" if lean else "full"
         if data.get("preload"):
-            # Leave the reranker lazy. Only the query encoder is needed first.
-            _ = model.embedding
+            _ = model.reranker if lean else model.embedding
             model.preloaded = True
             return {"preloaded": True}, _pressure() != 1
         if "queued" in data:
             model.queue_ms = round((time.monotonic() - data["queued"]) * 1000, 1)
-        shared = resident is not False
-        results = _rank(model, data, shared=shared)
+        results = _rank(model, data, shared=shared, reranker_only=lean)
         if shared and _pressure() != 1:
             _drop_embedding(model)
         model.reranker.mx.clear_cache()

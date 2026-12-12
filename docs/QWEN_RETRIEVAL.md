@@ -9,7 +9,7 @@ afs search --local-qwen --limit 5 'wake an agent on directed mail'
 
 **Files** selects one passage per source file from up to 300 scoped hits. It favors high text and exact ranks alongside symbol and path matches. It loads no neural models. Use plain `afs search` to see multiple passages in a file.
 
-**Local Qwen** embeds the query and up to 12 distinct candidate passages, combines their similarity ranks with the first pass, and reranks 6 to 10 candidates when available. It compares the model's yes and no logits and combines the resulting rank with the first pass. Use a limit of 1 to 10. The first pass requires a lexical match somewhere in the candidate file. An empty shortlist skips ranking.
+**Local Qwen** normally embeds the query and up to 12 distinct candidate passages, combines their similarity ranks with the first pass, and reranks 6 to 10 candidates when available. It compares the model's yes and no logits and combines the resulting rank with the first pass. Use a limit of 1 to 10. The first pass requires a lexical match somewhere in the candidate file. An empty shortlist skips ranking.
 
 **Full local vectors** can find passages that use different vocabulary. Start with a small project. The first run embeds all eligible chunks in scope locally, which can take a long time. Reuse the same project and context for later searches. Pass `--rebuild` after source changes or replacing weights.
 
@@ -53,15 +53,21 @@ The client selects and filters files for each search. A private Unix socket unde
 
 ### Persistent passage embeddings
 
-AFS and Relay reuse passage vectors across worker exits. A cache hit requires the same relative path and preview text, including whitespace. The key includes SHA-256 digests of the embedding model weights, configuration and tokenizer, the effective MLX device and the passage encoding version. Each search embeds its query and runs the reranker afresh. A restarted worker still needs to load both models. Changing the reranker alone does not invalidate passage embeddings.
+AFS and Relay reuse passage vectors across worker exits. A cache hit requires the same relative path and preview text, including whitespace. The key includes SHA-256 digests of the embedding model weights, configuration and tokenizer, the effective MLX device and the passage encoding version. Full shortlists embed the query and run the reranker afresh. Reranker-only searches skip the embedding cache entirely. A restarted worker still needs to load both models. Changing the reranker alone does not invalidate passage embeddings.
 
 The worker stores up to 4,096 vectors in `~/.local/state/afs/qwen/passages.sqlite3` (owner only), evicting the oldest insertions first. The database contains digests and derived vectors. Treat it as private. It stores no plaintext paths, source, queries or rankings. Deleted or excluded passages cannot enter a fresh shortlist through the cache, though their vectors may remain until eviction. To clear them, stop the worker between searches and remove that database. Set `AFS_QWEN_WORKER=0` for a one-shot CLI search without passage caching.
 
 Worker status reports cumulative `passage_cache` hits, misses and errors for this process after the first successful cache initialization. A failed open leaves caching disabled for the process. A missing or damaged vector is recomputed. Full semantic indexes are separate.
 
+### Adaptive shortlist ranking
+
+The Mac worker uses the selected reranker alone when Ollama holds a model, when its residency probe is inconclusive, or after a queue wait that observed a memory warning. An offline Ollama server counts as absent. A warning still blocks admission until pressure returns to normal. Critical pressure still stops inference. A clear subsequent request with Ollama absent returns to both encoders.
+
+In reranker-only mode the worker releases any loaded embedding encoder, takes the first 6 to 10 eligible candidates in their supplied file or packet order and combines cross-encoder rank with first-pass rank. It computes no query or passage vectors. This can change which files reach the reranker. Inspect `mode` in worker status and `qwen_reranker.mode` in per-hit signals for `reranker-only`. The full semantic index and one-shot paths are unchanged.
+
 ### Search admission and early loading
 
-Explicit local Qwen packets and non-semantic Qwen searches start a best-effort embedding preload in parallel with source preparation. It can run even if the search ultimately finds no eligible code. It sends no query or document, skips a busy client lock, and starts only at normal pressure with no existing worker socket. The reranker loads on demand. Files-only, automatic routing, full-vector search and one-shot inference do not request speculative loading.
+Explicit local Qwen packets and non-semantic Qwen searches start a best-effort model preload in parallel with source preparation. It can run even if the search ultimately finds no eligible code. It sends no query or document, skips a busy client lock, and starts only at normal pressure with no existing worker socket. The preload selects the reranker alone when Ollama is resident or its status is unknown. Otherwise it selects the embedding model. Files-only, automatic routing, full-vector search and one-shot inference do not request speculative loading.
 
 A shortlist entering the worker queue has one 20-second admission budget across client lock contention, warning pressure, worker startup, and retries before the worker accepts the request. The cross-process lock serializes clients without a FIFO guarantee. Queueing clients poll pressure and give up on critical pressure. A warning at admission can be retried within the original deadline. A worker rejects expired requests before inference. The socket allows 120 seconds for the response after acceptance. Source preparation and accepted inference are outside the admission budget.
 
@@ -71,7 +77,7 @@ Worker status includes `preloaded` if this process completed an early load and `
 
 When Ollama has no local model loaded, the process exits 120 seconds after the last completed search by default. Set `AFS_QWEN_IDLE_SECONDS` to an integer from 1 through 3600 in the invoking environment. The worker clears MLX scratch allocations after inference. It checks Mac memory pressure at least every two seconds while idle. A warning prevents a new model load at startup. The client waits for normal pressure within its admission budget, whether or not Ollama is resident. A persistent warning releases the worker at the next idle check. Critical pressure interrupts processing between model calls. Automatic packet routing keeps file results when Qwen is unavailable. An explicit Qwen request reports an error instead of silently switching modes.
 
-The worker reads only `GET /api/ps` on `127.0.0.1:11434` to check Ollama residency. It sends no queries to Ollama and never loads or unloads Ollama models. When Ollama holds a model, Qwen keeps both encoders for a burst of searches. After six idle seconds it releases the embedding model. After twenty idle seconds it exits. A shorter configured timeout wins. A warning during a search can release the embedding model as soon as the vector comparisons finish. The next query recreates it lazily. A timeout or invalid Ollama response selects the shorter retention policy. A refused connection means Ollama is absent.
+The worker reads only `GET /api/ps` on `127.0.0.1:11434` to check Ollama residency. It sends no queries to Ollama and never loads or unloads Ollama models. When Ollama holds a model, Qwen keeps only the reranker for a burst of adaptive searches. If Ollama loads after a full search, the worker releases the embedding model after six idle seconds or before the next adaptive search. After twenty idle seconds it exits. A shorter configured timeout wins. A warning during a search can release the embedding model as soon as the vector comparisons finish. The next full shortlist recreates it lazily. A timeout or invalid Ollama response selects the shorter retention policy. A refused connection means Ollama is absent.
 
 Worker status includes `ollama_resident` (null if unknown), the effective `idle_seconds`, `embedding_loaded`, `reranker_loaded`, and active MLX bytes after a search. Ollama residency does not establish whether a model is generating.
 

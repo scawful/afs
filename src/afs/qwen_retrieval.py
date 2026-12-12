@@ -198,10 +198,11 @@ class QwenRetrieval:
 
     def _rank_candidates(
         self, query: str, candidates: list[HybridSearchHit], limit: int, *, indexed: bool,
+        reranker_only: bool = False,
         check_pressure: Callable[[], None] | None = None,
         before_rerank: Callable[[], None] | None = None,
     ) -> list[HybridSearchHit]:
-        vectors = None if indexed else self.query_vector(query)
+        vectors = None if indexed or reranker_only else self.query_vector(query)
         selected: list[tuple[float, HybridSearchHit]] = []
         for rank, hit in enumerate(candidates, 1):
             signals = dict(hit.signals)
@@ -216,7 +217,9 @@ class QwenRetrieval:
                     raise ValueError("Non-finite Qwen embedding score")
                 signals["qwen_embedding"] = {"score": score}
             selected.append((score, replace(hit, signals=signals)))
-        selected.sort(key=lambda pair: -pair[0])
+        # Packet coverage can reorder lexical candidates independently of score.
+        if not reranker_only:
+            selected.sort(key=lambda pair: -pair[0])
         # The cross-encoder cannot recover a good lexical match dropped by
         # vector filtering. Fuse both ranks before trimming the candidate pool.
         shortlist = []
@@ -237,6 +240,8 @@ class QwenRetrieval:
             if not 0 <= relevance <= 1:
                 raise ValueError("Invalid Qwen relevance score")
             hit.signals["qwen_reranker"] = {"input_rank": position, "score": relevance}
+            if reranker_only:
+                hit.signals["qwen_reranker"]["mode"] = "reranker-only"
             results.append(replace(hit, score=relevance))
         # Combine ranks, since raw model probabilities and retrieval scores
         # have unrelated scales. Break ties in favor of the cross-encoder.

@@ -305,7 +305,7 @@ def test_preload_and_expired_admission(monkeypatch):
         server, client = socket.socketpair()
         with server, client:
             worker._send(client, {"key": "k", "deadline": time.monotonic() + delta, "preload": True})
-            response, retire = worker._handle(server, model, "k", 0, True, 20)
+            response, retire = worker._handle(server, model, "k", 0, False, 20)
             assert not retire
             if delta < 0:
                 assert "deadline" in response["error"]
@@ -345,3 +345,68 @@ def test_two_clients_serialize_while_preload_skips(monkeypatch, tmp_path):
             release.set()
         assert first.result() == second.result() == {"results": []}
     assert calls == ["first", "second"]
+
+
+@pytest.mark.parametrize("resident,warning", [(True, False), (None, False), (False, True)])
+def test_lean_uses_lexical_order_without_embeddings(monkeypatch, resident, warning):
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+    model = worker.WorkerRetrieval(compact=True)
+    seen = []
+    clears = []
+    model.__dict__.update(
+        embedding=SimpleNamespace(mx=SimpleNamespace(clear_cache=lambda: clears.append(True))),
+        reranker=SimpleNamespace(
+            relevance=lambda q, d: seen.append(d) or 0.6,
+            mx=SimpleNamespace(clear_cache=lambda: None, get_active_memory=lambda: 1),
+        ),
+    )
+    monkeypatch.setattr(model, "query_vector", lambda q: pytest.fail("embedded query"))
+
+    def send(payload):
+        server, client = socket.socketpair()
+        with server, client:
+            worker._send(client, payload)
+            response, retire = worker._handle(server, model, "k", 1, resident, 20)
+            assert not retire
+            return response
+
+    data = {"key": "k", "saw_warning": warning}
+    assert send({**data, "preload": True})["preloaded"]
+    docs = [[str(i), "body", i] for i in range(12)]
+    result = send({**data, "docs": docs, "query": "q", "limit": 5})
+    assert seen == [f"{i}\nbody" for i in range(6)]
+    assert len(result["results"]) == 5
+    assert clears == [True] and "passage_cache" not in vars(model)
+    for _, _, signals in result["results"]:
+        assert "qwen_embedding" not in signals
+        assert signals["qwen_reranker"]["mode"] == "reranker-only"
+    status = send("status")
+    assert status["mode"] == "reranker-only" and not status["embedding_loaded"]
+
+
+def test_warning_survives_admission(monkeypatch, tmp_path):
+    levels = iter([2, 1, 1])
+    monkeypatch.setattr(worker, "_pressure", lambda: next(levels))
+    monkeypatch.setattr(worker, "_request", lambda path, payload: payload)
+    assert worker._exchange(tmp_path, {})["saw_warning"]
+
+
+def test_normal_residency_recovers_full_mode(monkeypatch):
+    monkeypatch.setattr(worker, "_pressure", lambda: 1)
+    model = QwenRetrieval()
+    model.__dict__.update(
+        reranker=SimpleNamespace(
+            relevance=lambda q, d: 0.5,
+            mx=SimpleNamespace(clear_cache=lambda: None),
+        ),
+    )
+    for resident in (True, False):
+        if not resident:
+            model.__dict__["embedding"] = SimpleNamespace(vector=lambda text: [1.0])
+        server, client = socket.socketpair()
+        with server, client:
+            worker._send(client, {"key": "k", "query": "q", "docs": [["p", "body", 1]], "limit": 1})
+            response, retire = worker._handle(server, model, "k", 0, resident, 20)
+            assert not retire
+            assert ("qwen_embedding" in response["results"][0][2]) == (not resident)
+            assert model.shortlist_mode == ("reranker-only" if resident else "full")
