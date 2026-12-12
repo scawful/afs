@@ -336,3 +336,86 @@ def test_focus_lead_prefers_a_named_component_only_near_the_top():
     assert _focus_lead(hits, "server status") == hits[:1]
     assert _focus_lead(hits, "clients") == hits[:1]
     assert _focus_lead([], "app") == []
+
+
+@pytest.mark.parametrize("statement", [
+    "import helpers as h\nh.load_inventory()",
+    "from .helpers import load_inventory as fetch\nfetch()",
+    "from . import helpers as h\nh.load_inventory()",
+    "from src.helpers import load_inventory\nload_inventory()",
+])
+def test_python_call_links_are_static_and_scoped(repo, statement):
+    from types import SimpleNamespace
+
+    from afs.python_links import linked_hits
+    from afs.source_pack import _concepts
+
+    data = {
+        "src/start.py": (statement + "\nraise RuntimeError('never run')").encode(),
+        "src/helpers.py": b"raise RuntimeError('never run')\ndef load_inventory():\n    pass\n",
+    }
+    hits = [SimpleNamespace(relative_path="src/start.py")]
+    terms = _concepts("load inventory")
+    linked = linked_hits(repo, data, hits, terms, _concepts)
+    assert [(h.relative_path, h.line_start) for h in linked] == [("src/helpers.py", 2)]
+    assert not linked_hits(repo, data, hits, {"load"}, _concepts)
+    data.pop("src/helpers.py")
+    assert not linked_hits(repo, data, hits, terms, _concepts)
+
+
+def test_python_links_skip_ambiguous_uncalled_and_invalid_sources(repo):
+    from types import SimpleNamespace
+
+    from afs.python_links import linked_hits
+    from afs.source_pack import _concepts
+
+    source = b"def load_inventory(): pass"
+    data = {"a/lib.py": source, "b/lib.py": source, "app.py": b"import lib\nlib.load_inventory()"}
+    hits = [SimpleNamespace(relative_path="app.py")]
+
+    def links():
+        return linked_hits(repo, data, hits, {"load", "inventory"}, _concepts)
+
+    assert not links()
+    data.pop("b/lib.py")
+    assert links()
+    data["app.py"] = b"import lib\n# lib.load_inventory()"
+    assert not links()
+    data["app.py"] = b"import lib\nlib.load_inventory("
+    assert not links()
+    data["app.py"] = b"import lib\nlib.load_inventory()"
+    data["a/lib.py"] = b"\xff"
+    assert not links()
+
+
+def test_reference_yields_to_strong_source_but_keeps_explicit_docs():
+    from types import SimpleNamespace
+
+    from afs.source_pack import _reserve_reference
+
+    doc = SimpleNamespace(relative_path="docs/overview.md", text_preview="resolve")
+    first = SimpleNamespace(relative_path="src/resolve.py", text_preview="resolve")
+    last = SimpleNamespace(relative_path="src/archive.py", text_preview="resolve archive")
+    terms = {"resolve", "archive"}
+    assert not _reserve_reference(doc, [first, last], 2, terms, [])
+    assert _reserve_reference(doc, [first, last], 2, terms | {"documentation"}, [])
+    assert _reserve_reference(doc, [first, last], 2, terms | {"overview"}, [])
+    assert _reserve_reference(doc, [first], 2, terms, [])
+    assert not _reserve_reference(doc, [first], 1, terms, [])
+    assert not _reserve_reference(doc, [first, last], 2, {"archive"}, [last])
+    assert _reserve_reference(doc, [first, last], 2, {"guide"}, [last])
+
+
+def test_python_links_recover_a_lower_ranked_caller(repo):
+    from types import SimpleNamespace
+
+    from afs.python_links import linked_hits
+    from afs.source_pack import _concepts
+
+    data = {"src/lib.py": b"def load_inventory(): pass"}
+    data.update({f"src/module{i}.py": b"" for i in range(6)})
+    data["src/start.py"] = b"from .lib import load_inventory\nload_inventory()"
+    hits = [SimpleNamespace(relative_path=p) for p in data]
+    assert linked_hits(repo, data, hits, {"load", "inventory"}, _concepts) == [hits[-1]]
+    data["src/lib.py"] = b"def unrelated(): pass"
+    assert not linked_hits(repo, data, hits, {"load", "inventory"}, _concepts)
