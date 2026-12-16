@@ -938,3 +938,19 @@ def test_insights_parser_never_exposes_all_projects() -> None:
     parser = build_parser(["insights", "research", "query"])
     with pytest.raises(SystemExit):
         parser.parse_args(["insights", "research", "query", "--all-projects"])
+
+
+def test_preview_does_not_record_itself_in_the_history_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from afs import cli
+
+    _, project, _, _ = _workspace(tmp_path, monkeypatch)
+    logged = []
+    monkeypatch.setattr(cli, "log_cli_invocation", lambda argv, code: logged.append(code))
+    argv = ["insights", "reflect", "--path", str(project), "--json"]
+    assert cli.main([*argv, "--preview"]) == 0
+    assert cli.main([*argv, "--preview", "--recent", "0"]) == 2
+    assert logged == []
+    assert cli.main([*argv, "--recent", "0"]) == 2
+    assert logged == [2]

@@ -211,6 +211,8 @@ def reflect_command(args: argparse.Namespace) -> int:
     window = getattr(args, "recent", None)
     try:
         if preview:
+            # A preview must not displace evidence in the next bounded read.
+            args._skip_cli_history = True
             manager, project, context = _manager_context(args)
             if window is None:
                 window = DEFAULT_SCHEDULED_INSIGHT_HISTORY_WINDOW
