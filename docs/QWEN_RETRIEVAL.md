@@ -1,5 +1,26 @@
 # Local file search and Qwen3 retrieval
 
+## Start with the question
+
+Run this from a tracked project with a source profile, or add a project-relative
+`--source` directory. The default search runs locally with no model.
+
+```sh
+afs context packet --incremental -- "Someone changed the same note. Can my save overwrite their edit?"
+```
+
+Look at both the comparison and what follows it. A check on an optional version
+only protects edits that supply that version. For overlapping edits the search
+adds a short set of terms for version comparisons and conflicts, visible in
+`routing.search_hint` with `--json`. Use `--focus` to supply your own terms.
+These hints affect search only. Check the returned lines before making claims.
+
+Native Windows paths such as `--source src\afs` are accepted. Keep forward
+slashes in shared JSON profiles. On Windows, `--incremental` falls back to
+an in-memory index because POSIX mode bits cannot verify a private cache
+directory. Look for `index.in_memory` in JSON. On macOS and Linux the cache
+tracks changed files by content and excludes files dropped from scope.
+
 Start with distinct files when looking for the implementation of a feature. Run from the project you want to search.
 
 ```sh

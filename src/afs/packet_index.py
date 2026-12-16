@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -17,7 +18,9 @@ def search_snapshot(
     root: Path, contents: dict[str, bytes], query: str, cache: Path | None
 ) -> tuple[list[hs.HybridSearchHit], dict[str, int]]:
     """A read-only harness can still search current bytes, even with a stale cache."""
-    if cache is not None:
+    # POSIX mode bits cannot establish a private cache on Windows. Keep the
+    # allowed snapshot in RAM there, even when a caller requests reuse.
+    if cache is not None and sys.platform != "win32":
         try:
             return _cached_search(root, contents, query, cache)
         except OSError as exc:

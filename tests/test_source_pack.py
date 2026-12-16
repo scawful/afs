@@ -555,13 +555,14 @@ def test_second_pass_recovers_missing_operation_with_bounded_ranges():
     assert refine(*args, 200) == [(1, 4)]
 
 
-def test_followup_never_separates_existing_conditional_return():
+@pytest.mark.parametrize("outcome", ["return []", "raise Conflict()", "throw Error()", "continue", "break"])
+def test_followup_never_separates_existing_conditional_exit(outcome):
     from afs.evidence_pass import refine
     from afs.passages import _join
 
     lines = [
         "if unavailable:",
-        "    return []",
+        f"    {outcome}",
         "result = fetch()",
         "#" * 220,
         "return resolve()  #" + "x" * 194,
@@ -569,7 +570,7 @@ def test_followup_never_separates_existing_conditional_return():
     spans = refine(
         lines, [(1, 3)], [1, 2], {"fetch", "resolve"}, lambda s: set(s.replace("()", "").split()), 280
     )
-    assert "if unavailable:\n    return []" in _join(lines, spans)
+    assert f"if unavailable:\n    {outcome}" in _join(lines, spans)
 
 
 def test_followup_retains_the_source_of_an_iterated_collection():

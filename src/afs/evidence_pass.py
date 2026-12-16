@@ -132,15 +132,15 @@ def refine(
     ):
         if (i - 1 in kept or i + 1 in kept) and fits(kept | {i}):
             kept.add(i)
-    # A return without its condition can look unconditional. Prefer the
-    # original windows if refinement would separate an existing pair.
+    # Dropping an adjacent guard can make a conditional return or error
+    # look unconditional. Preserve the original pair across refinement.
     for i in kept:
         if (
             i in original
             and i - 1 in original
             and i - 1 not in kept
             and _BRANCH.match(lines[i - 1])
-            and re.match(r"^\s*return\b", lines[i])
+            and re.match(r"^\s*(?:return|raise|throw|continue|break)\b", lines[i])
         ):
             return spans
     # A loop over a computed collection needs its local producer.

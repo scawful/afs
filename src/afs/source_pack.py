@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 from itertools import zip_longest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from . import dependency_links, handler_index, passages, python_links, swift_links
@@ -17,6 +18,7 @@ from .packet_index import search_snapshot
 from .path_safety import assert_no_linklike_components
 from .qwen_retrieval import QwenRetrieval, rank_files
 from .schema import AFSConfig
+from .search_intent import additional_terms
 from .sensitivity import SensitivityRuleSet, is_default_index_excluded
 
 CODE = {
@@ -42,6 +44,7 @@ def _paths(values: object) -> list[str]:
     if not isinstance(values, list) or any(
         not isinstance(v, str)
         or not v
+        or PureWindowsPath(v).anchor != ""
         or Path(v).is_absolute()
         or ".." in Path(v).parts
         or v.startswith(".")
@@ -61,7 +64,9 @@ def _snapshot(
 ) -> set[str]:
     docs: set[str] = set()
     if roots:
-        roots = _paths(roots)
+        # Git index names and checked-in profiles always use forward slashes.
+        # Accept native relative paths at the Windows command boundary only.
+        roots = _paths([r.replace("\\", "/") for r in roots] if os.name == "nt" else roots)
     else:
         profile = assert_no_linklike_components(root / "docs/local-context.json", boundary=root)
         if not profile.exists():
@@ -286,7 +291,11 @@ def build_packet(
     contents: dict[str, bytes] = {}
     docs = _snapshot(root, config, roots or [], contents)
     terms = _concepts(query)
-    ranked, candidates, stats = _packet_matches(root, contents, query, cache)
+    # An explicit focus takes precedence. Only the lexical search and excerpt
+    # selection use hints. The question, coverage and model input stay intact.
+    hint = "" if focus else additional_terms(query)
+    lookup = f"{query} {hint}" if hint else query
+    ranked, candidates, stats = _packet_matches(root, contents, lookup, cache)
     refs = [
         h
         for h in ranked
@@ -295,6 +304,7 @@ def build_packet(
         and (not terms or terms & _concepts(h.text_preview))
     ]
     code = [h for h in ranked if h.relative_path not in docs]
+    hinted = code[:1] if hint else []
     index = handler_index.handler_hits(root, contents, [query, *(focus or [])])
     groups = []
     anchors = []
@@ -308,7 +318,7 @@ def build_packet(
         anchors.extend(exact[:1] or _focus_lead(group, question))
         related.extend(exact[1:])
     direct = handler_index.resolve(index, query)
-    anchors.extend(direct + related)
+    anchors.extend(direct + related + hinted)
     if groups or direct:
         code = _interleave([*groups, direct + code])
         candidates.update(h.source_path for h in code)
@@ -366,7 +376,7 @@ def build_packet(
     destinations.update(registrations)
     picks = [destinations.get(h.relative_path, h) for h in picks]
     sections, entries = passages.render(
-        header, picks, contents, docs, query, focus or [], budget, _concepts,
+        header, picks, contents, docs, query, focus or ([hint] if hint else []), budget, _concepts,
     )
     if not entries:
         sections.append("No matching evidence in the selected files.")
@@ -376,6 +386,7 @@ def build_packet(
         "routing": {
             "reason": reason,
             "candidate_files": len(candidates),
+            **({"search_hint": hint} if hint else {}),
             **({"focus_count": len(groups)} if focus else {}),
             "matched_terms": matched,
             "query_terms": len(terms),
