@@ -32,9 +32,13 @@ def test_concurrent_writes_surface_the_comparison_and_the_outcome(
         "    if if_match != actual:\n        raise Conflict()\n    return publish(data)\n",
         encoding="utf-8",
     )
+    (source / "vocabulary.py").write_text(
+        f"# {query}\nsearch = {additional_terms(query)!r}\n", encoding="utf-8"
+    )
     subprocess.run(["git", "-C", str(tmp_path), "add", "lib"], check=True)
     packet = build_packet(tmp_path, query, AFSConfig(), roots=["lib"], budget=730)
     assert packet["routing"]["search_hint"]
+    assert packet["entries"][0]["path"] != "lib/vocabulary.py"
     assert packet["routing"]["external_requests"] is False
     assert "if if_match != actual:\n        raise Conflict()" in packet["packet"]
     assert len(packet["packet"]) <= 730

@@ -296,6 +296,10 @@ def build_packet(
     hint = "" if focus else additional_terms(query)
     lookup = f"{query} {hint}" if hint else query
     ranked, candidates, stats = _packet_matches(root, contents, lookup, cache)
+    if hint:
+        # A repository may itself contain the search vocabulary. Keep such
+        # tables available but let executable checks lead the evidence.
+        ranked.sort(key=lambda hit: hint.encode() in contents[hit.relative_path])
     refs = [
         h
         for h in ranked
