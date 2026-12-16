@@ -136,6 +136,12 @@ afs insights reflect --path "$PWD" --preview
 afs insights reflect --path "$PWD" --preview --event-type mcp_tool --recent 500 --json
 ```
 
+For a version 1 workspace, use `afs insights reflect --path "$PWD" --preview
+--common`. The preview considers only explicitly common events from that
+exact context. Events with missing attribution or a different context root
+stay out. Version 1 has no separate project history or candidate store.
+Creating candidates and reviewing them require version 2.
+
 The preview shows two recorded failures and the latest completed example
 for the same event type, source and action, when one exists. For tool calls
 the action is the tool name. Check whether the inputs, revision and environment

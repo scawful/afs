@@ -19,6 +19,7 @@ from ..insights import (
     InsightRecord,
     InsightStore,
     assert_insight_artifact_reviewable,
+    build_preview_packet,
     insight_review_gate_binding,
     preview_reflection,
     reflect_evidence,
@@ -206,17 +207,29 @@ def _evidence_summary(packet: Any) -> dict[str, Any]:
 def reflect_command(args: argparse.Namespace) -> int:
     """Turn repeated attributed history into one reviewable local candidate."""
 
-    _manager, _project, store = _insight_store(args)
     preview = getattr(args, "preview", False)
     window = getattr(args, "recent", None)
-    if preview and window is None:
-        window = DEFAULT_SCHEDULED_INSIGHT_HISTORY_WINDOW
     try:
-        packet = store.build_evidence_packet(
-            limit=args.limit,
-            event_types=args.event_type or None,
-            recent_history_limit=window,
-        )
+        if preview:
+            manager, project, context = _manager_context(args)
+            if window is None:
+                window = DEFAULT_SCHEDULED_INSIGHT_HISTORY_WINDOW
+            packet = build_preview_packet(
+                context,
+                requester_path=project,
+                common=args.common,
+                limit=args.limit,
+                event_types=args.event_type or None,
+                recent_history_limit=window,
+                config=manager.config,
+            )
+        else:
+            _, _, store = _insight_store(args)
+            packet = store.build_evidence_packet(
+                limit=args.limit,
+                event_types=args.event_type or None,
+                recent_history_limit=window,
+            )
     except ValueError as exc:
         print(_terminal_text(str(exc)), file=sys.stderr)
         return 2

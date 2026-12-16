@@ -847,6 +847,48 @@ def test_insight_accept_repairs_crash_interrupted_lifecycle(
     assert len(NoteStore(context, scope_id=record.scope_id).list()) == 1
 
 
+def test_legacy_preview_requires_explicit_common_and_an_exact_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context = tmp_path / ".context"
+    context.mkdir()
+    config = tmp_path / "afs.toml"
+    config.write_text(f'[general]\ncontext_root = "{context}"\n', encoding="utf-8")
+    monkeypatch.setenv("AFS_CONFIG_PATH", str(config))
+    for event_id, root, attribution in (
+        ("first", context, "common"),
+        ("second", context, "common"),
+        ("unattributed", context, ""),
+        ("elsewhere", tmp_path / "other", "common"),
+    ):
+        append_history_event(
+            resolve_history_root(context),
+            "session",
+            "afs.session",
+            op="turn_failed",
+            event_id=event_id,
+            context_root=root,
+            metadata={
+                "scope_id": "common",
+                "scope_attribution": attribution,
+                "status": "failed",
+            },
+        )
+    argv = ["insights", "reflect", "--path", str(tmp_path), "--json"]
+    assert _run([*argv, "--preview"]) == 2
+    assert "--preview --common" in capsys.readouterr().err
+    assert _run([*argv, "--preview", "--common"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["event_count"] == 2
+    assert result["scope_id"] == "common"
+    assert result["lesson"]["examples"] == ["first", "second"]
+    assert _run([*argv, "--common"]) == 2
+    assert "version 2 context" in capsys.readouterr().err
+    assert not (context / "scratchpad").exists()
+
+
 def test_common_reflection_is_explicit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
