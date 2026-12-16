@@ -129,6 +129,28 @@ tighten the default bounds.
 
 ## Deterministic reflection
 
+Start with a local preview in the project you want to understand.
+
+```sh
+afs insights reflect --path "$PWD" --preview
+afs insights reflect --path "$PWD" --preview --event-type mcp_tool --recent 500 --json
+```
+
+The preview shows two recorded failures and the latest completed example
+for the same event type, source and action, when one exists. For tool calls
+the action is the tool name. Check whether the inputs, revision and environment
+match. Several retries can belong to a single job. A completed call may still
+have produced the wrong result. Verify the expected behavior before drawing a
+conclusion. The preview saves no candidate and changes no memory.
+
+The default preview reads at most 1,000 recent history records before checking
+scope and event type, then considers the newest 100 matching events. A quiet
+sample can miss older failures. Adjust the first bound with `--recent` (1 to
+5,000) and the second with `--limit` (1 to 200). To propose a candidate from
+the same window, run again with an explicit `--recent` and omit `--preview`.
+New records can arrive between calls. Compare the evidence digests before
+review. An ordinary save without `--recent` retains the full history scan.
+
 `afs insights reflect` uses no model and no network. It builds a bounded,
 canonical evidence packet from attributed history, removes event payloads and
 payload references, retains only allowlisted scalar metadata, and hashes the

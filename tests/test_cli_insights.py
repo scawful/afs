@@ -356,6 +356,108 @@ def test_insights_research_runs_only_selected_bounded_internet_provider(
     assert not shadow_sentinel.exists()
 
 
+def test_preview_compares_only_the_same_project_source_and_tool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context, project, other, registry = _workspace(tmp_path, monkeypatch)
+    for i, (path, source, tool, ok, event_id) in enumerate(
+        [
+            (project, "host", "find", False, "first"),
+            (project, "host", "find", True, "earlier"),
+            (project, "host", "find", False, "second"),
+            (project, "host", "find", None, "activity"),
+            (project, "host", "find", True, "latest"),
+            (project, "host", "read", True, "wrong-tool"),
+            (project, "different", "find", True, "wrong-source"),
+            (other, "host", "find", True, "unrelated-project"),
+        ]
+    ):
+        record = registry.resolve(path)
+        assert record is not None
+        append_history_event(
+            resolve_history_root(context),
+            "mcp_tool",
+            source,
+            op="call",
+            timestamp=f"2026-01-01T00:00:0{i}Z",
+            event_id=event_id,
+            context_root=context,
+            metadata={
+                "scope_id": record.scope_id,
+                "project_id": record.project_id,
+                "scope_attribution": "registry",
+                "tool_name": tool,
+                "ok": ok,
+                "prompt_preview": "never-include",
+            },
+            payload={"text": "private-input"},
+        )
+
+    def reject_write(*args: object, **kwargs: object) -> None:
+        pytest.fail("A preview cannot create candidates")
+
+    monkeypatch.setattr(InsightStore, "create_candidate_result", reject_write)
+    argv = ["insights", "reflect", "--preview", "--path", str(project)]
+    assert _run([*argv, "--json"]) == 0
+    raw = capsys.readouterr().out
+    report = json.loads(raw)
+    assert report["status"] == "preview"
+    assert report["history_limit"] == 1000
+    assert report["event_count"] == 7
+    lesson = report["lesson"]
+    assert lesson["action"] == "find"
+    assert lesson["failures"] == lesson["completions"] == 2
+    assert lesson["other_events"] == 1
+    assert lesson["examples"] == ["first", "second"]
+    assert lesson["comparison"] == "latest"
+    assert all(text not in raw for text in ("never-include", "private-input", "unrelated-project"))
+    assert _run(argv) == 0
+    rendered = capsys.readouterr().out
+    assert "Completed example  latest" in rendered and "No candidate saved" in rendered
+    assert _run([*argv, "--recent", "1", "--json"]) == 0
+    latest = json.loads(capsys.readouterr().out)
+    assert latest["event_count"] == 0 and latest["lesson"] is None
+
+
+def test_preview_without_a_comparison_and_bounded_save(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context, project, _, registry = _workspace(tmp_path, monkeypatch)
+    record = registry.resolve(project)
+    assert record is not None
+    for index in range(3):
+        _append_failure(
+            context,
+            scope_id=record.scope_id,
+            project_id=record.project_id,
+            event_id=f"failure-{index}",
+        )
+
+    def reject_scan(*args: object, **kwargs: object) -> None:
+        pytest.fail("A bounded invocation cannot scan all events during verification")
+
+    monkeypatch.setattr("afs.insights.iter_history_events", reject_scan)
+    argv = ["insights", "reflect", "--path", str(project)]
+    for invalid in ("0", "5001"):
+        assert _run([*argv, "--preview", "--recent", invalid]) == 2
+        assert "between 1 and 5000" in capsys.readouterr().err
+    assert _run([*argv, "--preview", "--recent", "1"]) == 0
+    assert "No repeated failure" in capsys.readouterr().out
+    assert _run([*argv, "--preview", "--recent", "2", "--json"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["lesson"]["examples"] == ["failure-1", "failure-2"]
+    assert preview["lesson"]["comparison"] is None
+    assert "successful comparison" in preview["lesson"]["next_check"]
+    assert _run([*argv, "--recent", "2", "--json"]) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["status"] == "candidate_created"
+    assert saved["evidence"]["evidence_digest"] == preview["evidence_digest"]
+
+
 def test_insights_reflect_writes_one_readable_scoped_candidate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

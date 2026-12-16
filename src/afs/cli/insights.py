@@ -12,12 +12,15 @@ from typing import Any, Literal
 from ..agents.guardrails import ApprovalGate, ApprovalRequest
 from ..human_provenance import HumanAuthorization, _broker_for_reader
 from ..insights import (
+    DEFAULT_SCHEDULED_INSIGHT_HISTORY_WINDOW,
+    MAX_INSIGHT_HISTORY_WINDOW,
     MAX_INSIGHT_REVIEW_RATIONALE_CHARS,
     InsightContentChangedError,
     InsightRecord,
     InsightStore,
     assert_insight_artifact_reviewable,
     insight_review_gate_binding,
+    preview_reflection,
     reflect_evidence,
 )
 from ..scopes import resolve_scope
@@ -204,10 +207,59 @@ def reflect_command(args: argparse.Namespace) -> int:
     """Turn repeated attributed history into one reviewable local candidate."""
 
     _manager, _project, store = _insight_store(args)
-    packet = store.build_evidence_packet(
-        limit=args.limit,
-        event_types=args.event_type or None,
-    )
+    preview = getattr(args, "preview", False)
+    window = getattr(args, "recent", None)
+    if preview and window is None:
+        window = DEFAULT_SCHEDULED_INSIGHT_HISTORY_WINDOW
+    try:
+        packet = store.build_evidence_packet(
+            limit=args.limit,
+            event_types=args.event_type or None,
+            recent_history_limit=window,
+        )
+    except ValueError as exc:
+        print(_terminal_text(str(exc)), file=sys.stderr)
+        return 2
+    if preview:
+        lesson = preview_reflection(packet)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "status": "preview",
+                        "scope_id": packet.scope_id,
+                        "history_limit": window,
+                        "event_count": len(packet.events),
+                        "evidence_digest": packet.evidence_digest,
+                        "lesson": lesson,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        print(
+            f"Preview of {_terminal_text(packet.scope_id)} · {len(packet.events)} matching events "
+            f"from at most {window} recent records. No candidate saved."
+        )
+        if lesson is None:
+            print(
+                "No repeated failure appeared in this sample. Older or unattributed events may be missing."
+            )
+            return 0
+        print(
+            f"Action  {_terminal_text(lesson['action'])} · {_terminal_text(lesson['source'])} "
+            f"({_terminal_text(lesson['event_type'])})"
+        )
+        print(
+            f"Recorded results  {lesson['failures']} failed, {lesson['completions']} completed, "
+            f"{lesson['other_events']} other."
+        )
+        print("Failed examples  " + ", ".join(_terminal_text(i) for i in lesson["examples"]))
+        if lesson["comparison"]:
+            print("Completed example  " + _terminal_text(lesson["comparison"]))
+        print(lesson["uncertainty"])
+        print(lesson["next_check"])
+        return 0
     candidate_payload = reflect_evidence(packet)
     if candidate_payload is None:
         payload = {
@@ -225,6 +277,7 @@ def reflect_command(args: argparse.Namespace) -> int:
         candidate_payload,
         evidence=packet,
         agent_name=str(args.agent_name or "").strip(),
+        recent_history_limit=window,
     )
     artifact = creation.artifact
     record = store.show(artifact.metadata.artifact_id)
@@ -575,6 +628,20 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     _add_context_args(reflect)
     reflect.add_argument("--common", action="store_true")
     reflect.add_argument("--limit", type=int, default=100)
+    reflect.add_argument(
+        "--preview",
+        action="store_true",
+        help="Explain a pattern without saving it or changing memory.",
+    )
+    reflect.add_argument(
+        "--recent",
+        type=int,
+        metavar="N",
+        help=(
+            f"Read at most N recent records before filtering (1 to {MAX_INSIGHT_HISTORY_WINDOW}). "
+            f"Preview defaults to {DEFAULT_SCHEDULED_INSIGHT_HISTORY_WINDOW}."
+        ),
+    )
     reflect.add_argument("--event-type", action="append")
     reflect.add_argument("--agent-name", default="")
     reflect.add_argument("--json", action="store_true")

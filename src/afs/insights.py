@@ -641,6 +641,48 @@ def _outcome(event: Mapping[str, Any]) -> Literal["failure", "completion", "acti
     return "activity"
 
 
+def _action_key(event: Mapping[str, Any]) -> tuple[str, str, str]:
+    event_type = str(event.get("type") or "unknown")
+    action = event["metadata"].get("tool_name") if event_type == "mcp_tool" else None
+    return (
+        event_type,
+        str(event.get("source") or "unknown"),
+        str(action or event.get("op") or "event"),
+    )
+
+
+def preview_reflection(packet: InsightEvidencePacket) -> dict[str, Any] | None:
+    """Explain the same selected pattern, without creating or approving anything."""
+    proposal = reflect_evidence(packet)
+    if proposal is None:
+        return None
+    examples = proposal["evidence_ids"]
+    first = next(event for event in packet.events if event["id"] == examples[0])
+    key = _action_key(first)
+    comparable = [event for event in packet.events if _action_key(event) == key]
+    failures = [e for e in comparable if _outcome(e) == "failure"]
+    completions = [e for e in comparable if _outcome(e) == "completion"]
+    next_check = (
+        "Compare a failed example with the completed example. What changed in the input, "
+        "project revision or environment? Repeat the smallest check that distinguishes them."
+        if completions
+        else "Compare the two failed examples. Reproduce one on a small test input and "
+        "record the result you expected. Look for a successful comparison before changing a rule."
+    )
+    return {
+        "event_type": key[0],
+        "source": key[1],
+        "action": key[2],
+        "failures": len(failures),
+        "completions": len(completions),
+        "other_events": len(comparable) - len(failures) - len(completions),
+        "examples": examples,
+        "comparison": str(completions[-1]["id"]) if completions else None,
+        "uncertainty": "These records can include retries from one job. A repeated result does not explain its cause.",
+        "next_check": next_check,
+    }
+
+
 def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
     """Derive one deterministic frequency insight without a model or network.
 
@@ -655,15 +697,7 @@ def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
     packet.assert_valid()
     grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for event in packet.events:
-        outcome = _outcome(event)
-        event_type = str(event.get("type") or "unknown")
-        action = event["metadata"].get("tool_name") if event_type == "mcp_tool" else None
-        group_key = (
-            outcome,
-            event_type,
-            str(event.get("source") or "unknown"),
-            str(action or event.get("op") or "event"),
-        )
+        group_key = (_outcome(event), *_action_key(event))
         grouped[group_key].append(event)
 
     eligible = [
@@ -1622,5 +1656,6 @@ __all__ = [
     "InsightStore",
     "assert_insight_artifact_reviewable",
     "insight_review_gate_binding",
+    "preview_reflection",
     "reflect_evidence",
 ]
