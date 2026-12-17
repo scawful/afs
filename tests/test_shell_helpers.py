@@ -856,6 +856,13 @@ def test_afs_client_session_uses_supported_model_for_hcode(tmp_path: Path) -> No
     assert "--client hcode " in prepare_call
     assert "--model generic " in prepare_call
     assert "--model hcode " not in prepare_call
+    assert "AFS bootstrap (hcode):" not in payload["_stderr"]
+
+    verbose_payload = _run_client_session(
+        tmp_path / "verbose", client_label="hcode", env_overrides={"AFS_VERBOSE": "1"}
+    )
+    assert "AFS bootstrap (hcode):" in verbose_payload["_stderr"]
+
 
 
 def test_afs_client_session_prefers_task_for_default_skill_focus(tmp_path: Path) -> None:

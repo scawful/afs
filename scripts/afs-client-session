@@ -409,59 +409,71 @@ print(" | ".join(str(item) for item in repair_loop if str(item).strip()))
   export AFS_SESSION_REPAIR_LOOP_HINT="${bootstrap_fields[20]:-}"
 fi
 
-if [ -n "${AFS_SESSION_BOOTSTRAP_MARKDOWN:-}" ]; then
-  echo "AFS bootstrap (${CLIENT_LABEL}): ${AFS_SESSION_BOOTSTRAP_MARKDOWN}" >&2
-fi
-if [ -n "${AFS_SESSION_PACK_MARKDOWN:-}" ]; then
-  echo "AFS pack (${CLIENT_LABEL}): ${AFS_SESSION_PACK_MARKDOWN}" >&2
-fi
-if [ -n "${AFS_SESSION_SKILLS_JSON:-}" ]; then
-  echo "AFS skills (${CLIENT_LABEL}): ${AFS_SESSION_SKILLS_JSON}" >&2
-fi
-if [ -n "${AFS_SESSION_SYSTEM_PROMPT_TEXT:-}" ]; then
-  echo "AFS system prompt (${CLIENT_LABEL}): ${AFS_SESSION_SYSTEM_PROMPT_TEXT}" >&2
-fi
-if [ -n "${AFS_SESSION_CLIENT_PAYLOAD_JSON:-}" ]; then
-  echo "AFS session payload (${CLIENT_LABEL}): ${AFS_SESSION_CLIENT_PAYLOAD_JSON}" >&2
-fi
-if [ -n "${AFS_SESSION_AGENT_JOBS_INBOX_HINT:-}" ]; then
-  echo "AFS agent jobs inbox (${CLIENT_LABEL}): ${AFS_SESSION_AGENT_JOBS_INBOX_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_WORK_HINT:-}" ]; then
-  echo "AFS work hint (${CLIENT_LABEL}): ${AFS_SESSION_WORK_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_WORK_APPROVALS_HINT:-}" ]; then
-  echo "AFS work approvals (${CLIENT_LABEL}): ${AFS_SESSION_WORK_APPROVALS_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_WORK_COMMUNICATION_HINT:-}" ]; then
-  echo "AFS work communication (${CLIENT_LABEL}): ${AFS_SESSION_WORK_COMMUNICATION_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_QUERY_HINT:-}" ]; then
-  echo "AFS query hint (${CLIENT_LABEL}): ${AFS_SESSION_QUERY_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_CONTEXT_QUERY_HINT:-}" ]; then
-  echo "AFS canonical query hint (${CLIENT_LABEL}): ${AFS_SESSION_CONTEXT_QUERY_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_INDEX_REBUILD_HINT:-}" ]; then
-  echo "AFS index hint (${CLIENT_LABEL}): ${AFS_SESSION_INDEX_REBUILD_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_VERIFY_PLAN_HINT:-}" ]; then
-  echo "AFS verify plan hint (${CLIENT_LABEL}): ${AFS_SESSION_VERIFY_PLAN_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_VERIFY_RUN_HINT:-}" ]; then
-  echo "AFS verify run hint (${CLIENT_LABEL}): ${AFS_SESSION_VERIFY_RUN_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_RECOMMENDED_SCHEMA:-}" ]; then
-  echo "AFS structured schema (${CLIENT_LABEL}): ${AFS_SESSION_RECOMMENDED_SCHEMA}" >&2
-fi
-if [ -n "${AFS_SESSION_REPAIR_LOOP_HINT:-}" ]; then
-  echo "AFS repair loop (${CLIENT_LABEL}): ${AFS_SESSION_REPAIR_LOOP_HINT}" >&2
-fi
-if [ -n "${AFS_SESSION_ID:-}" ]; then
-  echo "AFS session (${CLIENT_LABEL}): ${AFS_SESSION_ID}" >&2
-fi
-if [ -n "${AFS_CONFIG_PATH:-}" ]; then
-  echo "AFS config (${CLIENT_LABEL}): ${AFS_CONFIG_PATH}" >&2
+show_session_hints() {
+  if [ "${AFS_QUIET:-0}" = "1" ] || [ "${AFS_SILENT:-0}" = "1" ]; then
+    return 1
+  fi
+  if [ "${CLIENT_LABEL}" = "hcode" ] && [ "${AFS_VERBOSE:-0}" != "1" ] && [ "${AFS_DEBUG:-0}" != "1" ]; then
+    return 1
+  fi
+  return 0
+}
+
+if show_session_hints; then
+  if [ -n "${AFS_SESSION_BOOTSTRAP_MARKDOWN:-}" ]; then
+    echo "AFS bootstrap (${CLIENT_LABEL}): ${AFS_SESSION_BOOTSTRAP_MARKDOWN}" >&2
+  fi
+  if [ -n "${AFS_SESSION_PACK_MARKDOWN:-}" ]; then
+    echo "AFS pack (${CLIENT_LABEL}): ${AFS_SESSION_PACK_MARKDOWN}" >&2
+  fi
+  if [ -n "${AFS_SESSION_SKILLS_JSON:-}" ]; then
+    echo "AFS skills (${CLIENT_LABEL}): ${AFS_SESSION_SKILLS_JSON}" >&2
+  fi
+  if [ -n "${AFS_SESSION_SYSTEM_PROMPT_TEXT:-}" ]; then
+    echo "AFS system prompt (${CLIENT_LABEL}): ${AFS_SESSION_SYSTEM_PROMPT_TEXT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_CLIENT_PAYLOAD_JSON:-}" ]; then
+    echo "AFS session payload (${CLIENT_LABEL}): ${AFS_SESSION_CLIENT_PAYLOAD_JSON}" >&2
+  fi
+  if [ -n "${AFS_SESSION_AGENT_JOBS_INBOX_HINT:-}" ]; then
+    echo "AFS agent jobs inbox (${CLIENT_LABEL}): ${AFS_SESSION_AGENT_JOBS_INBOX_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_WORK_HINT:-}" ]; then
+    echo "AFS work hint (${CLIENT_LABEL}): ${AFS_SESSION_WORK_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_WORK_APPROVALS_HINT:-}" ]; then
+    echo "AFS work approvals (${CLIENT_LABEL}): ${AFS_SESSION_WORK_APPROVALS_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_WORK_COMMUNICATION_HINT:-}" ]; then
+    echo "AFS work communication (${CLIENT_LABEL}): ${AFS_SESSION_WORK_COMMUNICATION_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_QUERY_HINT:-}" ]; then
+    echo "AFS query hint (${CLIENT_LABEL}): ${AFS_SESSION_QUERY_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_CONTEXT_QUERY_HINT:-}" ]; then
+    echo "AFS canonical query hint (${CLIENT_LABEL}): ${AFS_SESSION_CONTEXT_QUERY_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_INDEX_REBUILD_HINT:-}" ]; then
+    echo "AFS index hint (${CLIENT_LABEL}): ${AFS_SESSION_INDEX_REBUILD_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_VERIFY_PLAN_HINT:-}" ]; then
+    echo "AFS verify plan hint (${CLIENT_LABEL}): ${AFS_SESSION_VERIFY_PLAN_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_VERIFY_RUN_HINT:-}" ]; then
+    echo "AFS verify run hint (${CLIENT_LABEL}): ${AFS_SESSION_VERIFY_RUN_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_RECOMMENDED_SCHEMA:-}" ]; then
+    echo "AFS structured schema (${CLIENT_LABEL}): ${AFS_SESSION_RECOMMENDED_SCHEMA}" >&2
+  fi
+  if [ -n "${AFS_SESSION_REPAIR_LOOP_HINT:-}" ]; then
+    echo "AFS repair loop (${CLIENT_LABEL}): ${AFS_SESSION_REPAIR_LOOP_HINT}" >&2
+  fi
+  if [ -n "${AFS_SESSION_ID:-}" ]; then
+    echo "AFS session (${CLIENT_LABEL}): ${AFS_SESSION_ID}" >&2
+  fi
+  if [ -n "${AFS_CONFIG_PATH:-}" ]; then
+    echo "AFS config (${CLIENT_LABEL}): ${AFS_CONFIG_PATH}" >&2
+  fi
 fi
 
 if [ "${BOOTSTRAP_ONLY}" = "1" ]; then
@@ -535,7 +547,9 @@ apply_native_prompt_handoff() {
         return 0
       fi
       CLIENT_EXTRA_ARGS+=(--append-system-prompt-file "${prompt_file}")
-      echo "AFS native prompt hook (${CLIENT_LABEL}): --append-system-prompt-file ${prompt_file}" >&2
+      if [ "${AFS_VERBOSE:-0}" = "1" ] || [ "${AFS_DEBUG:-0}" = "1" ]; then
+        echo "AFS native prompt hook (${CLIENT_LABEL}): --append-system-prompt-file ${prompt_file}" >&2
+      fi
       ;;
     codex)
       if client_args_has_config_key "instructions" || \
@@ -545,14 +559,18 @@ apply_native_prompt_handoff() {
         return 0
       fi
       CLIENT_EXTRA_ARGS+=(-c "model_instructions_file=$(toml_quote "${prompt_file}")")
-      echo "AFS native prompt hook (${CLIENT_LABEL}): model_instructions_file=${prompt_file}" >&2
+      if [ "${AFS_VERBOSE:-0}" = "1" ] || [ "${AFS_DEBUG:-0}" = "1" ]; then
+        echo "AFS native prompt hook (${CLIENT_LABEL}): model_instructions_file=${prompt_file}" >&2
+      fi
       ;;
     gemini|antigravity|agy)
       if [ -n "${GEMINI_SYSTEM_MD:-}" ]; then
         return 0
       fi
       export GEMINI_SYSTEM_MD="${prompt_file}"
-      echo "AFS native prompt hook (${CLIENT_LABEL}): GEMINI_SYSTEM_MD=${prompt_file}" >&2
+      if [ "${AFS_VERBOSE:-0}" = "1" ] || [ "${AFS_DEBUG:-0}" = "1" ]; then
+        echo "AFS native prompt hook (${CLIENT_LABEL}): GEMINI_SYSTEM_MD=${prompt_file}" >&2
+      fi
       ;;
   esac
 }
@@ -579,7 +597,9 @@ start_agent_run_record() {
   AFS_AGENT_RUN_ID="${AFS_AGENT_RUN_ID%%$'\n'*}"
   if [ -n "${AFS_AGENT_RUN_ID}" ]; then
     export AFS_AGENT_RUN_ID
-    echo "AFS agent run (${CLIENT_LABEL}): ${AFS_AGENT_RUN_ID}" >&2
+    if [ "${AFS_VERBOSE:-0}" = "1" ] || [ "${AFS_DEBUG:-0}" = "1" ]; then
+      echo "AFS agent run (${CLIENT_LABEL}): ${AFS_AGENT_RUN_ID}" >&2
+    fi
   fi
 }
 

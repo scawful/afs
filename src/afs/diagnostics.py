@@ -15,10 +15,13 @@ Usage::
 from __future__ import annotations
 
 import filecmp
+import hashlib
 import importlib
 import json
 import logging
+import ntpath
 import os
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -46,6 +49,16 @@ _SERVICE_DIAGNOSTIC_NAMES = (
     "history-memory",
 )
 DOCTOR_SNAPSHOT_JSON = "doctor_snapshot.json"
+DEFAULT_STATE_MD_MAX_CHARS = 1200
+_DRIFT_WALK_SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__"})
+_DRIFT_MAX_WALK_ENTRIES = 5000
+_DRIFT_MAX_DETAILS = 50
+_SOURCE_HASH_COMMENT_RE = re.compile(
+    r"<!--\s*source-hash:\s*([^\s#>]+)(?:#([^>]+?))?\s+sha256:([0-9a-fA-F]{6,64})\s*-->"
+)
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", flags=re.DOTALL)
+_HEX_HASH_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{6,64})$")
 logger = logging.getLogger(__name__)
 
 
@@ -509,6 +522,260 @@ def check_storage_retention(config_path: Path | None = None) -> DiagnosticResult
         fix_available=False,
         fix_description="afs history reap --apply",
         details=[payload],
+    )
+
+
+def _heading_slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+
+
+def compute_section_sha256(text: str, heading: str | None = None) -> str | None:
+    """Compute a normalized SHA-256 digest for *text* or one Markdown heading section."""
+    normalized_lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    if heading is not None and heading.strip():
+        wanted_raw = heading.strip().casefold()
+        wanted_slug = _heading_slug(heading)
+        start_idx: int | None = None
+        start_level = 0
+        for idx, line in enumerate(normalized_lines):
+            match = _HEADING_RE.match(line)
+            if not match:
+                continue
+            level = len(match.group(1))
+            title = match.group(2).strip()
+            if title.casefold() == wanted_raw or (
+                wanted_slug and _heading_slug(title) == wanted_slug
+            ):
+                start_idx = idx
+                start_level = level
+                break
+        if start_idx is None:
+            return None
+        end_idx = len(normalized_lines)
+        for idx in range(start_idx + 1, len(normalized_lines)):
+            match = _HEADING_RE.match(normalized_lines[idx])
+            if match and len(match.group(1)) <= start_level:
+                end_idx = idx
+                break
+        section = "\n".join(normalized_lines[start_idx:end_idx]).strip()
+    else:
+        section = "\n".join(normalized_lines).strip()
+    return hashlib.sha256(section.encode("utf-8")).hexdigest()
+
+
+def _extract_source_hash_citations(text: str) -> list[tuple[str, str | None, str]]:
+    """Extract ``(relpath, heading, expected_hex)`` citations from Markdown text."""
+    citations: list[tuple[str, str | None, str]] = []
+    frontmatter = _FRONTMATTER_RE.match(text)
+    if frontmatter:
+        fields: dict[str, str] = {}
+        for line in frontmatter.group(1).splitlines():
+            if ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            fields[key.strip().lower()] = value.strip().strip("'\"")
+        raw_ref = fields.get("source_ref", "")
+        raw_hash = fields.get("source_hash", "")
+        hash_match = _HEX_HASH_RE.fullmatch(raw_hash) if raw_hash else None
+        if raw_ref and hash_match:
+            if "#" in raw_ref:
+                ref_path, ref_heading = raw_ref.split("#", 1)
+                citations.append((ref_path.strip(), ref_heading.strip() or None, hash_match.group(1).lower()))
+            else:
+                citations.append((raw_ref.strip(), None, hash_match.group(1).lower()))
+    for match in _SOURCE_HASH_COMMENT_RE.finditer(text):
+        relpath = match.group(1).strip()
+        heading = match.group(2).strip() if match.group(2) else None
+        citations.append((relpath, heading, match.group(3).lower()))
+    return citations
+
+
+def _resolve_state_md_limit(override: int | None) -> int:
+    if override is not None:
+        return max(1, int(override))
+    raw = os.environ.get("AFS_STATE_MD_MAX_CHARS", "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+        except ValueError:
+            parsed = DEFAULT_STATE_MD_MAX_CHARS
+        if parsed > 0:
+            return parsed
+    return DEFAULT_STATE_MD_MAX_CHARS
+
+
+def check_memory_drift(
+    config_path: Path | None = None,
+    *,
+    state_md_max_chars: int | None = None,
+) -> DiagnosticResult:
+    """Read-only check for drifted content-hash citations, large state.md, and broken symlinks."""
+    _config, _manager, context_root = _load_runtime(config_path)
+    if not context_root.exists():
+        return DiagnosticResult(
+            name="memory_drift",
+            status="ok",
+            message="context root does not exist yet (nothing to inspect)",
+        )
+
+    resolved_root = context_root.resolve()
+    findings: list[dict[str, Any]] = []
+    citations_checked = 0
+
+    for subdir_name in ("memory", "knowledge"):
+        scan_root = resolved_root / subdir_name
+        if not scan_root.is_dir() or scan_root.is_symlink():
+            continue
+        for dirpath, dirnames, filenames in os.walk(scan_root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if d not in _DRIFT_WALK_SKIP_DIRS)
+            for filename in sorted(filenames):
+                if not filename.endswith(".md"):
+                    continue
+                note_path = Path(dirpath) / filename
+                if note_path.is_symlink():
+                    continue
+                try:
+                    content = note_path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                rel_note = note_path.relative_to(resolved_root).as_posix()
+                for relpath, heading, expected_hex in _extract_source_hash_citations(content):
+                    citations_checked += 1
+                    ref_label = f"{relpath}#{heading}" if heading else relpath
+                    normalized_rel = relpath.replace("\\", "/")
+                    if (
+                        not normalized_rel
+                        or normalized_rel.startswith("/")
+                        or ntpath.splitdrive(normalized_rel)[0]
+                        or ".." in normalized_rel.split("/")
+                    ):
+                        findings.append(
+                            {
+                                "kind": "invalid_ref",
+                                "source": rel_note,
+                                "ref": ref_label,
+                            }
+                        )
+                        continue
+                    target = resolved_root / normalized_rel
+                    try:
+                        target_resolved = target.resolve(strict=False)
+                        target_resolved.relative_to(resolved_root)
+                    except (OSError, ValueError):
+                        findings.append(
+                            {
+                                "kind": "invalid_ref",
+                                "source": rel_note,
+                                "ref": ref_label,
+                            }
+                        )
+                        continue
+                    if not target.is_file():
+                        findings.append(
+                            {
+                                "kind": "missing_target",
+                                "source": rel_note,
+                                "ref": ref_label,
+                                "expected": expected_hex,
+                            }
+                        )
+                        continue
+                    try:
+                        target_text = target.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        findings.append(
+                            {
+                                "kind": "missing_target",
+                                "source": rel_note,
+                                "ref": ref_label,
+                                "expected": expected_hex,
+                            }
+                        )
+                        continue
+                    actual_hash = compute_section_sha256(target_text, heading=heading)
+                    if actual_hash is None:
+                        findings.append(
+                            {
+                                "kind": "missing_heading",
+                                "source": rel_note,
+                                "ref": ref_label,
+                                "expected": expected_hex,
+                            }
+                        )
+                    elif not actual_hash.startswith(expected_hex):
+                        findings.append(
+                            {
+                                "kind": "hash_drift",
+                                "source": rel_note,
+                                "ref": ref_label,
+                                "expected": expected_hex,
+                                "actual": actual_hash[: len(expected_hex)],
+                            }
+                        )
+
+    limit = _resolve_state_md_limit(state_md_max_chars)
+    scratchpad = resolved_root / "scratchpad"
+    state_candidates: list[Path] = [
+        scratchpad / "state.md",
+        scratchpad / "common" / "state.md",
+    ]
+    projects_scratch = scratchpad / "projects"
+    if projects_scratch.is_dir() and not projects_scratch.is_symlink():
+        for child in sorted(projects_scratch.iterdir()):
+            if child.is_dir() and not child.is_symlink():
+                state_candidates.append(child / "state.md")
+    for candidate in state_candidates:
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        try:
+            chars = len(candidate.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if chars > limit:
+            findings.append(
+                {
+                    "kind": "state_md_oversized",
+                    "path": candidate.relative_to(resolved_root).as_posix(),
+                    "chars": chars,
+                    "limit": limit,
+                }
+            )
+
+    walked = 0
+    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in _DRIFT_WALK_SKIP_DIRS)
+        for name in (*dirnames, *filenames):
+            walked += 1
+            if walked > _DRIFT_MAX_WALK_ENTRIES:
+                break
+            entry = Path(dirpath) / name
+            if entry.is_symlink() and not entry.exists():
+                findings.append(
+                    {
+                        "kind": "broken_symlink",
+                        "path": entry.relative_to(resolved_root).as_posix(),
+                    }
+                )
+        if walked > _DRIFT_MAX_WALK_ENTRIES:
+            break
+
+    if not findings:
+        return DiagnosticResult(
+            name="memory_drift",
+            status="ok",
+            message=(
+                f"{citations_checked} source-hash citation(s) verified; "
+                f"state.md within {limit} chars; no broken symlinks"
+            ),
+        )
+    return DiagnosticResult(
+        name="memory_drift",
+        status="warn",
+        message=(
+            f"{len(findings)} hygiene/drift warning(s) across "
+            f"{citations_checked} source-hash citation(s)"
+        ),
+        details=findings[:_DRIFT_MAX_DETAILS],
     )
 
 
@@ -1213,6 +1480,7 @@ def run_all_checks(
         ("extensions", lambda: check_extensions(config_path)),
         ("skills", lambda: check_skills(config_path)),
         ("context_index", lambda: check_context_index(config_path)),
+        ("memory_drift", lambda: check_memory_drift(config_path)),
         ("storage_retention", lambda: check_storage_retention(config_path)),
         ("path_claims", lambda: check_path_claims(config_path)),
         ("swarm_coordination", lambda: check_swarm_coordination(config_path)),

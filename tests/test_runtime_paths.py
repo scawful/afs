@@ -68,3 +68,24 @@ def test_config_home_is_used_by_normal_config_loading(monkeypatch, tmp_path: Pat
     config = load_config_model(start_dir=empty_project, prefer_local=False)
 
     assert config.general.context_root == context_root.resolve()
+
+
+def test_default_workspace_root_handles_cwd_oserror(monkeypatch) -> None:
+    monkeypatch.delenv("AFS_WORKSPACE_ROOT", raising=False)
+    def mock_getcwd():
+        raise OSError(107, "Transport endpoint is not connected")
+
+    monkeypatch.setattr("os.getcwd", mock_getcwd)
+    root = default_workspace_root()
+    assert isinstance(root, Path)
+
+
+def test_default_workspace_root_handles_resolve_oserror(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("AFS_WORKSPACE_ROOT", raising=False)
+
+    def mock_resolve(self, *args, **kwargs):
+        raise OSError(107, "Transport endpoint is not connected")
+
+    monkeypatch.setattr(Path, "resolve", mock_resolve)
+    root = default_workspace_root(tmp_path)
+    assert root == tmp_path

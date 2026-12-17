@@ -19,8 +19,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-import tomlkit
-
 from .context_paths import resolve_mount_root
 from .models import MountType
 from .project_registry import assert_no_linklike_components
@@ -527,6 +525,8 @@ class MarkdownArtifactCodec:
                     artifact_id=artifact_id,
                     created_at=created_at,
                 )
+                import tomlkit
+
                 canonical_body = body.rstrip("\n") + "\n"
                 rendered = (
                     f"{_FRONTMATTER_DELIMITER}\n"

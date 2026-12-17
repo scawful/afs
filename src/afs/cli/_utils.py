@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from ..config import load_runtime_config_model, resolve_runtime_config_path
 from ..core import find_existing_root
+from ..runtime_paths import _safe_resolve, safe_cwd
 
 if TYPE_CHECKING:
     from ..manager import AFSManager
@@ -141,7 +142,7 @@ def load_manager(config_path: Path | None) -> AFSManager:
     config, _resolved_path = load_runtime_config_model(
         config_path=config_path,
         merge_user=True,
-        start_dir=Path.cwd(),
+        start_dir=safe_cwd(),
     )
     return AFSManager(config=config)
 
@@ -155,7 +156,7 @@ def resolve_args_config_path(
     raw_config = getattr(args, "config", None)
     return resolve_runtime_config_path(
         Path(raw_config) if raw_config else None,
-        start_dir=start_dir or Path.cwd(),
+        start_dir=start_dir or safe_cwd(),
     )
 
 
@@ -171,7 +172,7 @@ def load_runtime_config_from_args(
     return load_runtime_config_model(
         config_path=config_path,
         merge_user=merge_user,
-        start_dir=start_dir or Path.cwd(),
+        start_dir=start_dir or safe_cwd(),
     )
 
 
@@ -182,15 +183,21 @@ def resolve_context_paths(
     prefer_existing: bool = True,
 ) -> tuple[Path, Path, Path | None, str | None]:
     """Resolve context paths from arguments."""
-    project_path = Path(args.path).expanduser().resolve() if args.path else Path.cwd()
-    context_root = (
-        Path(args.context_root).expanduser().resolve() if args.context_root else None
+    project_path = (
+        _safe_resolve(Path(args.path))
+        if getattr(args, "path", None)
+        else _safe_resolve(safe_cwd())
     )
-    context_dir = args.context_dir if args.context_dir else None
+    context_root = (
+        _safe_resolve(Path(args.context_root))
+        if getattr(args, "context_root", None)
+        else None
+    )
+    context_dir = getattr(args, "context_dir", None)
     if prefer_existing and context_root is None and context_dir is None:
         existing_context = find_existing_root(project_path)
         if existing_context is not None:
-            resolved_existing = existing_context.expanduser().resolve()
+            resolved_existing = _safe_resolve(existing_context)
             try:
                 from ..context_layout import LAYOUT_VERSION, detect_layout_version
 

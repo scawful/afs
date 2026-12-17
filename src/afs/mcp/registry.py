@@ -48,10 +48,14 @@ class MCPToolDefinition:
     catalog: str = ""
     # Extension-owned authorization for calls omitted from the active catalog.
     allow_hidden_call: bool = False
+    # Omit deprecated compatibility aliases from tools/list while keeping them callable.
+    hidden: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.allow_hidden_call, bool):
             raise ValueError("allow_hidden_call must be a boolean")
+        if not isinstance(self.hidden, bool):
+            raise ValueError("hidden must be a boolean")
         if self.catalog not in MCP_TOOL_CATALOG_VALUES:
             raise ValueError(
                 "MCP tool catalog must be one of: '', 'full', 'slim'"

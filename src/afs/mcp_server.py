@@ -48,10 +48,12 @@ from .mcp.catalog import (
     DEFAULT_MCP_TOOL_CATALOG as DEFAULT_MCP_TOOL_CATALOG,
 )
 from .mcp.catalog import (
-    MCP_TOOL_CATALOG_ENV as MCP_TOOL_CATALOG_ENV,
+    HIDDEN_ALIAS_MCP_TOOLS,
+    is_listed_in_catalog,
+    is_mcp_tool_feature_enabled,
 )
 from .mcp.catalog import (
-    is_listed_in_catalog,
+    MCP_TOOL_CATALOG_ENV as MCP_TOOL_CATALOG_ENV,
 )
 from .mcp.registry import (
     CORE_PROMPT_NAMES as _CORE_PROMPT_NAMES_NEW,
@@ -991,6 +993,13 @@ def _as_text_result(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=True)}],
         "structuredContent": payload,
+    }
+
+
+def _as_error_result(message: str) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": message}],
+        "isError": True,
     }
 
 
@@ -2095,6 +2104,274 @@ def _tool_task_complete(arguments: dict[str, Any], manager: AFSManager) -> dict[
     queue = TaskQueue(context_path, scope_id=scoped.scope_id)
     task = queue.complete(str(task_id).strip(), result=result)
     return task.to_dict()
+
+
+def _tool_coord_status(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .coord_status import build_coord_status
+
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    agent = str(arguments.get("agent", "") or "").strip()
+    return build_coord_status(
+        manager,
+        context_path,
+        project_path=scoped.requester_path,
+        agent_name=agent,
+    )
+
+
+def _tool_claim_acquire(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .claims import DEFAULT_LEASE_SECONDS, ClaimStore
+
+    agent = str(arguments.get("agent", "") or "").strip()
+    if not agent:
+        raise ValueError("agent is required")
+    raw_paths = arguments.get("paths")
+    if not isinstance(raw_paths, list) or not raw_paths:
+        raise ValueError("paths must be a non-empty list")
+    paths = [str(item) for item in raw_paths]
+    lease_seconds = _coerce_int(
+        arguments.get("lease_seconds"),
+        default=DEFAULT_LEASE_SECONDS,
+        minimum=30,
+        maximum=86_400,
+    )
+    repo = str(arguments.get("repo", "") or "").strip()
+    branch = str(arguments.get("branch", "") or "").strip()
+    context_path = _resolve_context_path(arguments, manager)
+    claim = ClaimStore(context_path).claim(
+        agent,
+        paths,
+        repo=repo,
+        branch=branch,
+        lease_seconds=lease_seconds,
+    )
+    return claim.to_dict()
+
+
+def _tool_claim_release(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .claims import ClaimStore
+
+    claim_id = str(arguments.get("claim_id", "") or "").strip()
+    agent = str(arguments.get("agent", "") or "").strip()
+    if not claim_id or not agent:
+        raise ValueError("claim_id and agent are required")
+    raw_token = arguments.get("fencing_token")
+    fencing_token: int | None = None
+    if raw_token is not None:
+        if isinstance(raw_token, bool) or not isinstance(raw_token, int):
+            raise ValueError("fencing_token must be an integer")
+        fencing_token = raw_token
+    context_path = _resolve_context_path(arguments, manager)
+    return ClaimStore(context_path).release(
+        claim_id, agent=agent, fencing_token=fencing_token
+    ).to_dict()
+
+
+def _tool_claim_list(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .claims import ClaimStore
+
+    agent = str(arguments.get("agent", "") or "").strip() or None
+    context_path = _resolve_context_path(arguments, manager)
+    claims = ClaimStore(context_path).list_active(agent=agent)
+    return {"claims": [claim.to_dict() for claim in claims]}
+
+
+def _tool_work_ready(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .agent_jobs import AgentJobQueue
+    from .tasks import TaskQueue
+    from .work_claims import WorkClaimStore
+
+    raw_kind = str(arguments.get("kind", "all") or "all").strip().lower()
+    if raw_kind not in {"all", "task", "agent_job"}:
+        raise ValueError("kind must be one of: all, task, agent_job")
+    limit = _coerce_int(arguments.get("limit"), default=25, minimum=1, maximum=200)
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    active_claims = WorkClaimStore(context_path).list_claimed()
+    claimed_tasks = {c.work_id for c in active_claims if c.kind == "task"}
+    claimed_jobs = {c.work_id for c in active_claims if c.kind == "agent_job"}
+    items: list[dict[str, Any]] = []
+    if raw_kind in {"all", "task"}:
+        queue = TaskQueue(context_path, scope_id=scoped.scope_id)
+        for task in queue.ready(include_claimed=True):
+            if task.id in claimed_tasks:
+                continue
+            items.append(
+                {
+                    "kind": "task",
+                    "id": task.id,
+                    "title": task.title[:240],
+                    "status": task.status,
+                    "priority": task.priority,
+                    "due": task.due,
+                }
+            )
+    if raw_kind in {"all", "agent_job"}:
+        for job in AgentJobQueue(context_path).list(status="queue"):
+            if job.id in claimed_jobs:
+                continue
+            items.append(
+                {
+                    "kind": "agent_job",
+                    "id": job.id,
+                    "title": job.title[:240],
+                    "status": job.status,
+                    "priority": job.priority,
+                }
+            )
+    items.sort(key=lambda row: (int(row.get("priority", 5)), str(row["id"])))
+    return {"items": items[:limit], "total": len(items)}
+
+
+def _tool_work_claim(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .agent_jobs import AgentJobQueue
+    from .tasks import TaskQueue
+    from .work_claims import DEFAULT_LEASE_SECONDS, WorkClaimStore
+
+    kind = str(arguments.get("kind", "task") or "task").strip().lower()
+    if kind not in {"task", "agent_job"}:
+        raise ValueError("kind must be 'task' or 'agent_job'")
+    work_id = str(arguments.get("work_id", "") or "").strip()
+    agent = str(arguments.get("agent", "") or "").strip()
+    if not work_id or not agent:
+        raise ValueError("work_id and agent are required")
+    lease_seconds = _coerce_int(
+        arguments.get("lease_seconds"),
+        default=DEFAULT_LEASE_SECONDS,
+        minimum=30,
+        maximum=86_400,
+    )
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    store = WorkClaimStore(context_path)
+    with store.claiming(agent, kind, work_id, lease_seconds=lease_seconds) as work_claim:
+        if kind == "task":
+            item = TaskQueue(context_path, scope_id=scoped.scope_id).claim(
+                work_id, agent
+            ).to_dict()
+        else:
+            item = AgentJobQueue(context_path).claim(work_id, agent).to_dict()
+    return {"kind": kind, "item": item, "work_claim": work_claim.to_dict()}
+
+
+def _tool_work_update(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .agent_jobs import AgentJobQueue
+    from .tasks import TaskQueue
+
+    kind = str(arguments.get("kind", "task") or "task").strip().lower()
+    if kind not in {"task", "agent_job"}:
+        raise ValueError("kind must be 'task' or 'agent_job'")
+    work_id = str(arguments.get("work_id", "") or "").strip()
+    status = str(arguments.get("status", "") or "").strip()
+    if not work_id or not status:
+        raise ValueError("work_id and status are required")
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    raw_result = arguments.get("result")
+    if kind == "task":
+        task_result = raw_result if isinstance(raw_result, dict) else (
+            {"message": str(raw_result)} if raw_result is not None else None
+        )
+        task = TaskQueue(context_path, scope_id=scoped.scope_id).update_status(
+            work_id, status, result=task_result
+        )
+        return {"kind": kind, "item": task.to_dict()}
+    job_result = (
+        json.dumps(raw_result, ensure_ascii=True)
+        if isinstance(raw_result, (dict, list))
+        else str(raw_result or "")
+    )
+    job = AgentJobQueue(context_path).move(
+        work_id,
+        status,
+        assigned_to=str(arguments.get("assigned_to", "") or ""),
+        result=job_result,
+        run_id=str(arguments.get("run_id", "") or ""),
+    )
+    return {"kind": kind, "item": job.to_dict()}
+
+
+def _tool_handoff_agree(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
+    from .commitments import CommitmentStore
+
+    event = arguments.get("event")
+    if not isinstance(event, dict):
+        raise ValueError("event must be an object")
+    context_path, scoped = _resolve_mcp_scope(arguments, manager)
+    store = CommitmentStore(
+        context_path, requester_path=scoped.requester_path, config=manager.config
+    )
+    return store.apply(event)
+
+
+def _tool_afs_discover(
+    arguments: dict[str, Any],
+    manager: AFSManager,
+    *,
+    registry: MCPToolRegistry | None = None,
+) -> dict[str, Any]:
+    del manager
+    raw_query = arguments.get("query", "")
+    raw_domain = arguments.get("domain", "")
+    if not isinstance(raw_query, str) or not isinstance(raw_domain, str):
+        raise ValueError("query and domain must be strings")
+    include_schema = bool(arguments.get("include_schema", False))
+    limit = _coerce_int(arguments.get("limit"), default=15, minimum=1, maximum=50)
+    domain = raw_domain.strip().lower()
+    tokens = [tok for tok in raw_query.strip().lower().split() if tok]
+
+    if registry is None:
+        tools = _builtin_tool_definitions()
+    else:
+        tools = [
+            registry.tools[name]
+            for name in sorted(
+                registry.tools,
+                key=lambda key: (registry.tools[key].source != "core", key),
+            )
+        ]
+
+    all_names = [tool.name for tool in tools]
+    core_names = frozenset(tool.name for tool in tools if tool.source == "core")
+    safe_names = _safe_mcp_tool_names_enabled()
+    name_map = (
+        _tool_name_alias_maps(all_names, core_names=core_names)[0] if safe_names else {}
+    )
+
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for tool in tools:
+        if tool.hidden or tool.name in HIDDEN_ALIAS_MCP_TOOLS:
+            continue
+        if not is_tool_allowed(tool.name) or not is_mcp_tool_feature_enabled(tool.name):
+            continue
+        lower_name = tool.name.lower()
+        if domain and lower_name != domain and not lower_name.startswith(f"{domain}."):
+            continue
+        haystack = f"{lower_name} {tool.description.lower()}"
+        if tokens and not all(token in haystack for token in tokens):
+            continue
+        rank = 0
+        if tokens:
+            if lower_name == raw_query.strip().lower():
+                rank = 0
+            elif any(lower_name.startswith(token) for token in tokens):
+                rank = 1
+            elif all(token in lower_name for token in tokens):
+                rank = 2
+            else:
+                rank = 3
+        entry: dict[str, Any] = {
+            "name": name_map.get(tool.name, tool.name) if safe_names else tool.name,
+            "description": tool.description[:160],
+        }
+        if include_schema:
+            entry["inputSchema"] = tool.input_schema
+        scored.append((rank, tool.name, entry))
+
+    scored.sort(key=lambda item: (item[0], item[1]))
+    catalog = os.environ.get(MCP_TOOL_CATALOG_ENV, "slim").strip().lower() or "slim"
+    return {
+        "tools": [item[2] for item in scored[:limit]],
+        "total": len(scored),
+        "catalog": catalog,
+    }
 
 
 def _tool_agent_manifest_show(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
@@ -4211,6 +4488,13 @@ def build_mcp_registry(manager: AFSManager) -> MCPToolRegistry:
                 tool,
                 pre_hook=sensitivity_pre_hook,
             )
+        if tool.name == "afs.discover":
+            def _discover_handler(
+                arguments: dict[str, Any], mgr: Any
+            ) -> dict[str, Any]:
+                return _tool_afs_discover(arguments, mgr, registry=registry)
+
+            tool = replace(tool, handler=_discover_handler)
         registry.add_tool(tool)
 
     extension_contribution, statuses = _load_extension_mcp_definitions(manager)
@@ -4266,6 +4550,7 @@ def _tool_specs(registry: MCPToolRegistry | None = None) -> list[dict[str, Any]]
         tool_names = [tool.name for tool in tools]
         core_names = frozenset(tool_names)
         slim_names = frozenset(tool.name for tool in tools if tool.catalog == "slim")
+        hidden_names = frozenset(tool.name for tool in tools if tool.hidden)
     else:
         specs = registry.specs()
         tool_names = list(registry.tools)
@@ -4275,8 +4560,17 @@ def _tool_specs(registry: MCPToolRegistry | None = None) -> list[dict[str, Any]]
         slim_names = frozenset(
             name for name, tool in registry.tools.items() if tool.catalog == "slim"
         )
+        hidden_names = frozenset(
+            name for name, tool in registry.tools.items() if tool.hidden
+        )
     filtered = [
-        spec for spec in specs if _should_list_tool(str(spec["name"]), slim_names=slim_names)
+        spec
+        for spec in specs
+        if _should_list_tool(
+            str(spec["name"]),
+            slim_names=slim_names,
+            hidden_names=hidden_names,
+        )
     ]
     return _client_tool_specs(filtered, tool_names, core_names=core_names)
 
@@ -4370,6 +4664,7 @@ def _should_list_tool(
     tool_name: str,
     *,
     slim_names: frozenset[str] = frozenset(),
+    hidden_names: frozenset[str] = frozenset(),
 ) -> bool:
     """Return whether *tool_name* belongs in MCP ``tools/list``.
 
@@ -4382,10 +4677,17 @@ def _should_list_tool(
     if not is_tool_allowed(tool_name):
         return False
 
+    if not is_mcp_tool_feature_enabled(tool_name):
+        return False
+
     if allowed_tools() is not None:
         return True
 
-    return is_listed_in_catalog(tool_name, slim=tool_name in slim_names)
+    return is_listed_in_catalog(
+        tool_name,
+        slim=tool_name in slim_names,
+        hidden=tool_name in hidden_names,
+    )
 
 
 def get_mcp_status(config_path: Path | None = None) -> dict[str, Any]:
@@ -4400,6 +4702,21 @@ def get_mcp_status(config_path: Path | None = None) -> dict[str, Any]:
         "extension_status": [status.to_dict() for status in registry.extension_status],
         "load_errors": dict(registry.load_errors),
     }
+
+
+def _list_resource_templates() -> list[dict[str, Any]]:
+    """Return MCP resource URI templates for dynamic context views."""
+    return [
+        {
+            "uriTemplate": "afs://context/{path}/{view}",
+            "name": "AFS Context View",
+            "description": (
+                "Context view for a .context root path; "
+                "view is one of bootstrap, metadata, mounts, index."
+            ),
+            "mimeType": "application/json",
+        }
+    ]
 
 
 def _list_resources(
@@ -5282,16 +5599,23 @@ def _handle_request(
 
         try:
             payload = active_registry.call(registry_name, arguments, manager)
+        except (ValueError, PermissionError) as exc:
+            print(f"[afs-mcp] tool error: {registry_name}: {exc}", file=sys.stderr)
+            return _error_response(request_id, -32000, _annotate_error(exc))
         except Exception as exc:  # noqa: BLE001 - MCP tool transport boundary
             print(f"[afs-mcp] tool error: {registry_name}: {exc}", file=sys.stderr)
-            error_msg = _annotate_error(exc)
-            return _error_response(request_id, -32000, error_msg)
+            return _success_response(request_id, _as_error_result(_annotate_error(exc)))
 
         return _success_response(request_id, _as_text_result(payload))
 
     if method == "resources/list":
         return _success_response(
             request_id, {"resources": _list_resources(manager, registry=active_registry)}
+        )
+
+    if method == "resources/templates/list":
+        return _success_response(
+            request_id, {"resourceTemplates": _list_resource_templates()}
         )
 
     if method == "resources/read":

@@ -23,9 +23,10 @@ from .context_layout import LAYOUT_VERSION, detect_layout_version
 from .context_paths import resolve_mount_root
 from .models import MountType
 from .path_safety import assert_no_linklike_components
+from .state_machines import MISSION_TRANSITIONS, MissionStatus, validate_transition
 
 MISSION_SCHEMA_VERSION = "1"
-VALID_MISSION_STATUSES = ("active", "blocked", "done", "abandoned")
+VALID_MISSION_STATUSES = tuple(status.value for status in MissionStatus)
 # States that represent work still in flight (surfaced into session context).
 OPEN_MISSION_STATUSES = ("active", "blocked")
 _MISSION_ID_PATTERN = re.compile(r"^mission_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
@@ -468,6 +469,13 @@ class MissionStore:
                         f"invalid mission status {status!r}; valid: "
                         + ", ".join(VALID_MISSION_STATUSES)
                     )
+                validate_transition(
+                    mission.status,
+                    status,
+                    MISSION_TRANSITIONS,
+                    entity="mission",
+                    allow_same=True,
+                )
                 mission.status = status
             if summary is not None:
                 mission.summary = summary.strip()

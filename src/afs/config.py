@@ -7,7 +7,12 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .runtime_paths import default_config_root, default_context_root
+from .runtime_paths import (
+    _safe_resolve,
+    default_config_root,
+    default_context_root,
+    safe_cwd,
+)
 from .schema import AFSConfig
 from .skills import normalize_skill_root
 from .toml_compat import tomllib
@@ -26,7 +31,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def _expand_path(path: str | Path) -> Path:
-    return Path(path).expanduser().resolve()
+    return _safe_resolve(Path(path))
 
 
 def _parse_bool(value: str | None, default: bool = False) -> bool:
@@ -37,11 +42,21 @@ def _parse_bool(value: str | None, default: bool = False) -> bool:
 
 def find_repo_config(start_dir: Path | None = None) -> Path | None:
     """Find the nearest ``afs.toml`` by walking upward from ``start_dir``."""
-    current = (start_dir or Path.cwd()).expanduser().resolve()
-    for parent in [current, *current.parents]:
-        candidate = parent / "afs.toml"
-        if candidate.exists():
-            return candidate.resolve()
+    try:
+        current = _safe_resolve(start_dir) if start_dir is not None else _safe_resolve(safe_cwd())
+    except OSError:
+        return None
+
+    try:
+        for parent in [current, *current.parents]:
+            try:
+                candidate = parent / "afs.toml"
+                if candidate.exists():
+                    return _safe_resolve(candidate)
+            except OSError:
+                continue
+    except OSError:
+        pass
     return None
 
 
@@ -52,11 +67,11 @@ def resolve_runtime_config_path(
 ) -> Path | None:
     """Resolve the runtime config path from explicit args, env, or nearest repo config."""
     if config_path is not None:
-        return Path(config_path).expanduser().resolve()
+        return _safe_resolve(Path(config_path))
 
     env_config = os.environ.get("AFS_CONFIG_PATH")
     if env_config:
-        return Path(env_config).expanduser().resolve()
+        return _safe_resolve(Path(env_config))
 
     return find_repo_config(start_dir)
 
@@ -165,10 +180,10 @@ def load_config(
     prefer_local: bool | None = None,
 ) -> dict[str, Any]:
     """Load configuration with basic precedence and path expansion."""
-    explicit_path = Path(config_path).expanduser().resolve() if config_path else None
+    explicit_path = _safe_resolve(Path(config_path)) if config_path else None
     env_config = os.environ.get("AFS_CONFIG_PATH")
     env_path = (
-        Path(env_config).expanduser().resolve() if explicit_path is None and env_config else None
+        _safe_resolve(Path(env_config)) if explicit_path is None and env_config else None
     )
     local_path = find_repo_config(start_dir)
     effective_explicit_path = explicit_path or env_path

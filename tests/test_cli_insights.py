@@ -946,6 +946,7 @@ def test_preview_does_not_record_itself_in_the_history_window(
     from afs import cli
 
     _, project, _, _ = _workspace(tmp_path, monkeypatch)
+    monkeypatch.delenv("AFS_NO_CLI_HISTORY", raising=False)
     logged = []
     monkeypatch.setattr(cli, "log_cli_invocation", lambda argv, code: logged.append(code))
     argv = ["insights", "reflect", "--path", str(project), "--json"]

@@ -21,8 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from .path_safety import assert_no_linklike_components
+from .sqlite_store import open_sqlite
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+_MIN_READABLE_SCHEMA_VERSION = 2
+_IN_CLAUSE_BATCH_SIZE = 500
 DB_FILENAME = "messages.sqlite3"
 ACK_STATUSES = frozenset({"read", "done"})
 _BROADCAST_TOKENS = frozenset({"all", "*", "everyone"})
@@ -47,6 +50,8 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_from_ts ON messages(from_agent, timestamp);
 CREATE INDEX IF NOT EXISTS idx_messages_scope_ts ON messages(scope_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(timestamp);
+CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to);
+CREATE INDEX IF NOT EXISTS idx_messages_expires_at ON messages(expires_at);
 
 CREATE TABLE IF NOT EXISTS message_recipients (
     message_id TEXT NOT NULL,
@@ -66,6 +71,7 @@ CREATE TABLE IF NOT EXISTS message_acks (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_acks_message ON message_acks(message_id, by_norm);
+CREATE INDEX IF NOT EXISTS idx_acks_by_norm_status ON message_acks(by_norm, status);
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     agent_name TEXT PRIMARY KEY,
@@ -132,44 +138,23 @@ class MessageStore:
         assert_no_linklike_components(self.root, allow_missing=False)
         assert_no_linklike_components(self.path, boundary=self.root, allow_missing=False)
         try:
-            base_uri = self.path.resolve().as_uri()
-            has_wal_sidecar = (
-                Path(f"{self.path}-wal").exists() or Path(f"{self.path}-shm").exists()
+            connection = open_sqlite(
+                self.path,
+                read_only=True,
+                busy_timeout_ms=5000,
+                immutable_if_no_wal=True,
+                isolation_level=None,
             )
-            if not has_wal_sidecar:
-                try:
-                    connection = sqlite3.connect(
-                        f"{base_uri}?mode=ro&immutable=1",
-                        uri=True,
-                        timeout=5.0,
-                        isolation_level=None,
-                    )
-                except sqlite3.DatabaseError:
-                    connection = sqlite3.connect(
-                        f"{base_uri}?mode=ro",
-                        uri=True,
-                        timeout=5.0,
-                        isolation_level=None,
-                    )
-            else:
-                connection = sqlite3.connect(
-                    f"{base_uri}?mode=ro",
-                    uri=True,
-                    timeout=5.0,
-                    isolation_level=None,
-                )
         except sqlite3.Error as exc:
             raise MessageStoreError(f"message store cannot be opened at {self.path}: {exc}") from exc
-        connection.row_factory = sqlite3.Row
         try:
-            connection.execute("PRAGMA busy_timeout=5000")
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             if version > SCHEMA_VERSION:
                 raise MessageStoreError(
                     f"message store at {self.path} has schema v{version}; "
                     f"this AFS understands v{SCHEMA_VERSION}"
                 )
-            if version < SCHEMA_VERSION:
+            if version < _MIN_READABLE_SCHEMA_VERSION:
                 connection.close()
                 return None
         except Exception:
@@ -184,13 +169,14 @@ class MessageStore:
         if existed:
             assert_no_linklike_components(self.path, boundary=self.root, allow_missing=False)
         try:
-            connection = sqlite3.connect(str(self.path), timeout=5.0, isolation_level=None)
+            connection = open_sqlite(
+                self.path,
+                busy_timeout_ms=5000,
+                isolation_level=None,
+            )
         except sqlite3.Error as exc:
             raise MessageStoreError(f"message store cannot be opened at {self.path}: {exc}") from exc
-        connection.row_factory = sqlite3.Row
         try:
-            connection.execute("PRAGMA busy_timeout=5000")
-            connection.execute("PRAGMA synchronous=NORMAL")
             initialized = self._ensure_schema(connection)
             if not existed or initialized:
                 try:
@@ -506,21 +492,24 @@ class MessageStore:
     ) -> dict[str, str]:
         if not message_ids:
             return {}
-        marks = ", ".join("?" for _ in message_ids)
-        rows = connection.execute(
-            f"""
-            SELECT message_id, status FROM message_acks
-            WHERE by_norm = ? AND message_id IN ({marks})
-            """,
-            (recipient_norm, *message_ids),
-        ).fetchall()
+        unique_ids = list(dict.fromkeys(message_ids))
         states: dict[str, str] = {}
-        for row in rows:
-            current = states.get(row["message_id"], "unread")
-            if row["status"] == "done" or current == "done":
-                states[row["message_id"]] = "done"
-            else:
-                states[row["message_id"]] = "read"
+        for start in range(0, len(unique_ids), _IN_CLAUSE_BATCH_SIZE):
+            chunk = unique_ids[start : start + _IN_CLAUSE_BATCH_SIZE]
+            marks = ", ".join("?" for _ in chunk)
+            rows = connection.execute(
+                f"""
+                SELECT message_id, status FROM message_acks
+                WHERE by_norm = ? AND message_id IN ({marks})
+                """,
+                (recipient_norm, *chunk),
+            ).fetchall()
+            for row in rows:
+                current = states.get(row["message_id"], "unread")
+                if row["status"] == "done" or current == "done":
+                    states[row["message_id"]] = "done"
+                else:
+                    states[row["message_id"]] = "read"
         return states
 
     def ack_state(self, message_id: str, recipient_norm: str) -> str:
