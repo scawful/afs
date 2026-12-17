@@ -614,3 +614,77 @@ def test_ring_agy_and_ring_recipients(tmp_path) -> None:
     primary, rings = ring_recipients(bus, broadcast, agy_bin=str(agy_bin), spawn_agy=False)
     assert primary["status"] == "broadcast_queued"
     assert rings[0]["host"] == "all"
+
+
+def test_default_agy_binary_respects_env_and_has_no_personal_dotfiles_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_bin = tmp_path / "custom-agy"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+    monkeypatch.setenv("AFS_DOORBELL_AGY_BIN", str(fake_bin))
+
+    assert doorbell._default_agy_binary() == str(fake_bin)
+    source_text = Path(doorbell.__file__).read_text(encoding="utf-8")
+    assert "config/dotfiles" not in source_text
+    assert '"dotfiles"' not in source_text
+
+
+def test_pluggable_host_ringer_registry_and_fail_open(tmp_path: Path) -> None:
+    bus = _bus(tmp_path)
+    seen: list[tuple[str, str]] = []
+
+    def custom_ringer(_bus: MessageBus, message, **_opts):
+        seen.append((message.id, message.to or ""))
+        return {"status": "rang", "thread": "custom-1"}
+
+    def broken_ringer(_bus: MessageBus, _message, **_opts):
+        raise RuntimeError("boom")
+
+    doorbell.register_host_ringer("workbench", custom_ringer, aliases=("wb",))
+    doorbell.register_host_ringer("flaky", broken_ringer)
+
+    assert "workbench" in doorbell.registered_hook_hosts()
+    msg = bus.send("peer", "request", {"text": "check status"}, to="wb,flaky")
+    primary, rings = ring_recipients(bus, msg)
+
+    assert seen == [(msg.id, "wb,flaky")]
+    by_host = {entry["host"]: entry for entry in rings}
+    assert by_host["workbench"]["status"] == "rang"
+    assert by_host["flaky"]["status"] == "failed"
+    assert "boom" in by_host["flaky"]["error"]
+    assert primary["host"] == "workbench"
+    assert primary["status"] == "rang"
+
+    assert doorbell.unregister_host_ringer("workbench") is True
+    assert "workbench" not in doorbell.registered_host_ringers()
+
+
+def test_env_configured_command_ringer_invokes_argv_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bus = _bus(tmp_path)
+    bus.register_session("runner", "sess-42")
+    out_file = tmp_path / "runner-args.txt"
+    script = tmp_path / "ring-runner"
+    script.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{out_file}'\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv(
+        "AFS_DOORBELL_RINGERS",
+        json.dumps({"runner": [str(script), "--thread", "{thread}", "--msg", "{message_id}"]}),
+    )
+
+    msg = bus.send("peer", "blocker", {"text": "build broken"}, to="runner")
+    primary, rings = ring_recipients(bus, msg)
+
+    assert primary["status"] == "rang"
+    assert rings[0]["host"] == "runner"
+    assert out_file.read_text(encoding="utf-8").splitlines() == [
+        "--thread",
+        "sess-42",
+        "--msg",
+        msg.id,
+    ]

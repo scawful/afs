@@ -6171,3 +6171,128 @@ def test_afs_search_queries_every_per_project_embedding_collection(tmp_path: Pat
     assert payload["semantic_status"] == "ready"
     assert any(path.endswith("alpha.md") for path in paths)
     assert any(path.endswith("beta.md") for path in paths)
+
+
+def test_initialize_advertises_2025_11_25_and_negotiates_prior_versions(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    assert PROTOCOL_VERSION == "2025-11-25"
+
+    for requested in ("2025-11-25", "2025-06-18", "2024-11-05"):
+        response = _handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": f"init-{requested}",
+                "method": "initialize",
+                "params": {"protocolVersion": requested},
+            },
+            manager,
+        )
+        assert response is not None
+        assert response["result"]["protocolVersion"] == requested
+
+
+def test_extension_mcp_preserves_meta_annotations_output_schema_and_lazy_imports(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ext_root = tmp_path / "extensions" / "meta_ext"
+    pkg = ext_root / "src" / "meta_ext"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "lazy_worker.py").write_text("RESULT = {'ok': True, 'source': 'lazy'}\n", encoding="utf-8")
+    (pkg / "server.py").write_text(
+        "def _run(_args, _manager):\n"
+        "    import meta_ext.lazy_worker as worker\n"
+        "    return dict(worker.RESULT)\n\n"
+        "def _read(_uri, _manager):\n"
+        "    return {'text': '<html></html>'}\n\n"
+        "def register_mcp_server(_manager):\n"
+        "    return {\n"
+        "        'tools': [{\n"
+        "            'name': 'meta.inspect',\n"
+        "            'description': 'Inspect with UI metadata',\n"
+        "            'catalog': 'slim',\n"
+        "            'inputSchema': {'type': 'object', 'properties': {}},\n"
+        "            'outputSchema': {'type': 'object', 'properties': {'ok': {'type': 'boolean'}}},\n"
+        "            'annotations': {'readOnlyHint': True, 'openWorldHint': False},\n"
+        "            '_meta': {'ui': {'resourceUri': 'ui://meta/app'}},\n"
+        "            'handler': _run,\n"
+        "        }],\n"
+        "        'resources': [{\n"
+        "            'uri': 'ui://meta/app',\n"
+        "            'name': 'Meta App',\n"
+        "            'description': 'App HTML',\n"
+        "            'mimeType': 'text/html',\n"
+        "            'annotations': {'audience': ['user']},\n"
+        "            '_meta': {'ui': {'csp': {}}},\n"
+        "            'handler': _read,\n"
+        "        }],\n"
+        "    }\n",
+        encoding="utf-8",
+    )
+    (ext_root / "extension.toml").write_text(
+        'name = "meta_ext"\n'
+        "[mcp_server]\n"
+        'module = "meta_ext.server"\n'
+        'factory = "register_mcp_server"\n',
+        encoding="utf-8",
+    )
+    config = AFSConfig(
+        general=GeneralConfig(context_root=tmp_path / "context"),
+        extensions=ExtensionsConfig(
+            enabled_extensions=["meta_ext"],
+            extension_dirs=[tmp_path / "extensions"],
+            auto_discover=False,
+        ),
+    )
+    manager = AFSManager(config=config)
+    registry = build_mcp_registry(manager)
+
+    tools_resp = _handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        manager,
+        registry=registry,
+    )
+    assert tools_resp is not None
+    spec = next(t for t in tools_resp["result"]["tools"] if t["name"] == "meta.inspect")
+    assert spec["_meta"] == {"ui": {"resourceUri": "ui://meta/app"}}
+    assert spec["annotations"] == {"readOnlyHint": True, "openWorldHint": False}
+    assert spec["outputSchema"] == {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+
+    # Preserved under Claude underscore aliasing too.
+    monkeypatch.setenv("AFS_MCP_TOOL_NAME_STYLE", "claude")
+    aliased_resp = _handle_request(
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        manager,
+        registry=registry,
+    )
+    assert aliased_resp is not None
+    aliased_spec = next(t for t in aliased_resp["result"]["tools"] if t["name"] == "meta_inspect")
+    assert aliased_spec["_meta"] == {"ui": {"resourceUri": "ui://meta/app"}}
+    assert aliased_spec["annotations"] == {"readOnlyHint": True, "openWorldHint": False}
+    monkeypatch.delenv("AFS_MCP_TOOL_NAME_STYLE", raising=False)
+
+    # Resource _meta and annotations preserved.
+    res_resp = _handle_request(
+        {"jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {}},
+        manager,
+        registry=registry,
+    )
+    assert res_resp is not None
+    res_spec = next(r for r in res_resp["result"]["resources"] if r["uri"] == "ui://meta/app")
+    assert res_spec["_meta"] == {"ui": {"csp": {}}}
+    assert res_spec["annotations"] == {"audience": ["user"]}
+
+    # Lazy import inside tool handler succeeds after registry build.
+    call_resp = _handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "meta.inspect", "arguments": {}},
+        },
+        manager,
+        registry=registry,
+    )
+    assert call_resp is not None
+    assert call_resp["result"]["structuredContent"] == {"ok": True, "source": "lazy"}

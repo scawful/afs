@@ -198,10 +198,20 @@ def _register_cli_module(
     ):
         _purge_import_cache(module_name, roots)
         module = importlib.import_module(module_name)
+    if roots:
+        from ..extensions import register_extension_import_roots
+
+        register_extension_import_roots(roots)
     register = getattr(module, "register_parsers", None)
     if not callable(register):
-        raise ValueError(f"CLI extension {module_name!r} must define register_parsers")
-    register(subparsers)
+        register = getattr(module, "register_cli", None)
+    if callable(register):
+        register(subparsers)
+    else:
+        logger.warning(
+            "Extension CLI module %r defines neither register_parsers nor register_cli",
+            module_name,
+        )
 
 
 @contextmanager

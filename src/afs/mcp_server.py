@@ -42,6 +42,7 @@ from .context_paths import load_context_metadata
 from .core import find_existing_root
 from .discovery import discover_contexts
 from .event_log import read_agent_events
+from .extensions import register_extension_import_roots
 from .file_io import read_text_snapshot, write_text_checked
 from .manager import AFSManager
 from .mcp.catalog import (
@@ -3985,6 +3986,12 @@ def _normalize_extension_tools(
             if "catalog" in payload
             else default_catalog
         )
+        raw_meta = payload.get("_meta", payload.get("meta"))
+        raw_annotations = payload.get("annotations")
+        raw_output_schema = payload.get("outputSchema", payload.get("output_schema"))
+        raw_concurrent_safe = payload.get("concurrent_safe", False)
+        raw_pre_hook = payload.get("pre_hook")
+        raw_post_hook = payload.get("post_hook")
 
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"Extension {extension_name} returned tool without valid name")
@@ -3998,6 +4005,22 @@ def _normalize_extension_tools(
             }
         if not callable(raw_handler):
             raise ValueError(f"Extension {extension_name} tool '{name}' missing callable handler")
+        if raw_meta is not None and not isinstance(raw_meta, dict):
+            raise ValueError(f"Extension {extension_name} tool '{name}' _meta must be a dict")
+        if raw_annotations is not None and not isinstance(raw_annotations, dict):
+            raise ValueError(f"Extension {extension_name} tool '{name}' annotations must be a dict")
+        if raw_output_schema is not None and not isinstance(raw_output_schema, dict):
+            raise ValueError(
+                f"Extension {extension_name} tool '{name}' outputSchema must be a dict"
+            )
+        if not isinstance(raw_concurrent_safe, bool):
+            raise ValueError(
+                f"Extension {extension_name} tool '{name}' concurrent_safe must be a boolean"
+            )
+        if raw_pre_hook is not None and not callable(raw_pre_hook):
+            raise ValueError(f"Extension {extension_name} tool '{name}' pre_hook must be callable")
+        if raw_post_hook is not None and not callable(raw_post_hook):
+            raise ValueError(f"Extension {extension_name} tool '{name}' post_hook must be callable")
 
         def _wrapped(
             arguments: dict[str, Any],
@@ -4013,8 +4036,14 @@ def _normalize_extension_tools(
                 input_schema=input_schema,
                 handler=_wrapped,
                 source=source,
+                concurrent_safe=raw_concurrent_safe,
+                pre_hook=raw_pre_hook,
+                post_hook=raw_post_hook,
                 catalog=catalog,
                 allow_hidden_call=payload.get("allow_hidden_call", False),
+                meta=dict(raw_meta) if raw_meta is not None else None,
+                annotations=dict(raw_annotations) if raw_annotations is not None else None,
+                output_schema=dict(raw_output_schema) if raw_output_schema is not None else None,
             )
         )
     return tools
@@ -4065,6 +4094,10 @@ def _normalize_extension_resources(
                     mime_type=mime_type,
                     handler=_wrapped,
                     source=source,
+                    meta=dict(payload.meta) if payload.meta is not None else None,
+                    annotations=(
+                        dict(payload.annotations) if payload.annotations is not None else None
+                    ),
                 )
             )
             continue
@@ -4075,8 +4108,10 @@ def _normalize_extension_resources(
         raw_uri = payload.get("uri")
         name = payload.get("name")
         description = payload.get("description")
-        mime_type = payload.get("mimeType", payload.get("mime_type"))
+        raw_mime_type = payload.get("mimeType", payload.get("mime_type"))
         raw_handler = payload.get("handler", payload.get("reader"))
+        raw_meta = payload.get("_meta", payload.get("meta"))
+        raw_annotations = payload.get("annotations")
 
         if not isinstance(raw_uri, str) or not raw_uri.strip():
             raise ValueError(f"Extension {extension_name} returned resource without valid uri")
@@ -4086,11 +4121,22 @@ def _normalize_extension_resources(
             )
         if not isinstance(description, str):
             description = ""
-        if not isinstance(mime_type, str) or not mime_type.strip():
-            mime_type = "application/json"
+        resolved_mime_type = (
+            raw_mime_type.strip()
+            if isinstance(raw_mime_type, str) and raw_mime_type.strip()
+            else "application/json"
+        )
         if not callable(raw_handler):
             raise ValueError(
                 f"Extension {extension_name} resource '{raw_uri}' missing callable handler"
+            )
+        if raw_meta is not None and not isinstance(raw_meta, dict):
+            raise ValueError(
+                f"Extension {extension_name} resource '{raw_uri}' _meta must be a dict"
+            )
+        if raw_annotations is not None and not isinstance(raw_annotations, dict):
+            raise ValueError(
+                f"Extension {extension_name} resource '{raw_uri}' annotations must be a dict"
             )
         normalized_uri = raw_uri.strip()
 
@@ -4098,7 +4144,7 @@ def _normalize_extension_resources(
             resource_uri: str,
             manager: AFSManager,
             _handler=raw_handler,
-            _mime_type=mime_type,
+            _mime_type=resolved_mime_type,
             _uri=normalized_uri,
         ) -> dict[str, Any]:
             result = _invoke_resource_handler(_handler, resource_uri, manager)
@@ -4109,9 +4155,11 @@ def _normalize_extension_resources(
                 uri=normalized_uri,
                 name=name.strip(),
                 description=description.strip(),
-                mime_type=mime_type.strip(),
+                mime_type=resolved_mime_type,
                 handler=_wrapped,
                 source=source,
+                meta=dict(raw_meta) if raw_meta is not None else None,
+                annotations=dict(raw_annotations) if raw_annotations is not None else None,
             )
         )
     return resources
@@ -4326,6 +4374,8 @@ def _load_extension_surface(
         except Exception as exc:  # noqa: BLE001 - extension import boundary
             status.error = f"import failed: {exc}"
             return MCPExtensionContribution(), status
+        if extension_roots:
+            register_extension_import_roots(extension_roots)
 
         factory = getattr(module, factory_name, None)
         if not callable(factory):
