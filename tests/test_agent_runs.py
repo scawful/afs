@@ -114,6 +114,40 @@ def test_v2_agent_runs_read_migrated_and_old_legacy_records_without_init_writes(
     assert {run.id for run in store.list()} == {"migrated", "old"}
 
 
+@pytest.mark.parametrize("invalid", [b'{"task":"\xff"}', b'{"task":"\xe2\x82', b"{"])
+def test_unreadable_run_shadows_legacy_without_hiding_valid_runs(
+    tmp_path: Path, invalid: bytes
+) -> None:
+    context = tmp_path / ".context"
+    scaffold_v2(context)
+    primary = context / "scratchpad" / "common" / "agent_runs"
+    legacy = context / "scratchpad" / "agent_runs"
+    _write_run(legacy / "old.json", run_id="old", task="fallback")
+    _write_run(primary / "good.json", run_id="good", task="ready")
+    store = AgentRunStore(context)
+    assert store.get("old") is not None
+
+    broken = primary / "old.json"
+    broken.write_bytes(invalid)
+    assert store.get("old") is None
+    assert [item.id for item in store.list()] == ["good"]
+    assert broken.read_bytes() == invalid
+
+
+def test_unrelated_read_errors_propagate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    context = tmp_path / ".context"
+    scaffold_v2(context)
+    store = AgentRunStore(context)
+    run = store.start("ready")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise ValueError("unrelated error")
+
+    monkeypatch.setattr(json, "load", fail)
+    with pytest.raises(ValueError, match="unrelated error"):
+        store.get(run.id)
+
+
 def test_agent_run_store_rejects_linked_primary_root(tmp_path: Path) -> None:
     context = tmp_path / ".context"
     scaffold_v2(context)

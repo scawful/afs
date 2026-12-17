@@ -641,6 +641,48 @@ def _outcome(event: Mapping[str, Any]) -> Literal["failure", "completion", "acti
     return "activity"
 
 
+def _action_key(event: Mapping[str, Any]) -> tuple[str, str, str]:
+    event_type = str(event.get("type") or "unknown")
+    action = event["metadata"].get("tool_name") if event_type == "mcp_tool" else None
+    return (
+        event_type,
+        str(event.get("source") or "unknown"),
+        str(action or event.get("op") or "event"),
+    )
+
+
+def preview_reflection(packet: InsightEvidencePacket) -> dict[str, Any] | None:
+    """Explain the same selected pattern, without creating or approving anything."""
+    proposal = reflect_evidence(packet)
+    if proposal is None:
+        return None
+    examples = proposal["evidence_ids"]
+    first = next(event for event in packet.events if event["id"] == examples[0])
+    key = _action_key(first)
+    comparable = [event for event in packet.events if _action_key(event) == key]
+    failures = [e for e in comparable if _outcome(e) == "failure"]
+    completions = [e for e in comparable if _outcome(e) == "completion"]
+    next_check = (
+        "Compare a failed example with the completed example. What changed in the input, "
+        "project revision or environment? Repeat the smallest check that distinguishes them."
+        if completions
+        else "Compare the two failed examples. Reproduce one on a small test input and "
+        "record the result you expected. Look for a successful comparison before changing a rule."
+    )
+    return {
+        "event_type": key[0],
+        "source": key[1],
+        "action": key[2],
+        "failures": len(failures),
+        "completions": len(completions),
+        "other_events": len(comparable) - len(failures) - len(completions),
+        "examples": examples,
+        "comparison": str(completions[-1]["id"]) if completions else None,
+        "uncertainty": "These records can include retries from one job. A repeated result does not explain its cause.",
+        "next_check": next_check,
+    }
+
+
 def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
     """Derive one deterministic frequency insight without a model or network.
 
@@ -655,15 +697,7 @@ def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
     packet.assert_valid()
     grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for event in packet.events:
-        outcome = _outcome(event)
-        event_type = str(event.get("type") or "unknown")
-        action = event["metadata"].get("tool_name") if event_type == "mcp_tool" else None
-        group_key = (
-            outcome,
-            event_type,
-            str(event.get("source") or "unknown"),
-            str(action or event.get("op") or "event"),
-        )
+        group_key = (_outcome(event), *_action_key(event))
         grouped[group_key].append(event)
 
     eligible = [
@@ -706,6 +740,117 @@ def reflect_evidence(packet: InsightEvidencePacket) -> dict[str, Any] | None:
         "limitations": ["Frequency alone does not establish causation."],
         "next_step": next_step,
     }
+
+
+def build_preview_packet(
+    context_path: Path,
+    *,
+    requester_path: Path,
+    common: bool = False,
+    limit: int = 100,
+    event_types: Iterable[str] | None = None,
+    recent_history_limit: int = DEFAULT_SCHEDULED_INSIGHT_HISTORY_WINDOW,
+    config: Any = None,
+) -> InsightEvidencePacket:
+    """Read bounded attributed history without initializing a candidate store."""
+    from .scopes import resolve_scope
+
+    if recent_history_limit is None:
+        raise ValueError("a preview requires a bounded sample")
+    scope = resolve_scope(context_path, requester_path=requester_path, common=common)
+    if scope.layout_version == 1 and not common:
+        raise ValueError(
+            "This version 1 context has only shared history. Use --preview --common "
+            "to inspect explicitly shared events here. Saving requires a version 2 context."
+        )
+    if scope.layout_version == LAYOUT_VERSION:
+        ProjectRegistry(scope.context_root).assert_scope_authorized(
+            scope.scope_id, requester_path=requester_path,
+        )
+    return _build_evidence_packet(
+        scope.context_root,
+        scope.scope_id,
+        config=config,
+        limit=limit,
+        event_types=event_types,
+        recent_history_limit=recent_history_limit,
+        exact_root=scope.layout_version == 1,
+    )
+
+
+def _build_evidence_packet(
+    context_path: Path,
+    scope_id: str,
+    *,
+    config: Any,
+    limit: int,
+    event_types: Iterable[str] | None,
+    recent_history_limit: int | None,
+    exact_root: bool = False,
+) -> InsightEvidencePacket:
+    if limit <= 0 or limit > MAX_EVIDENCE_EVENTS:
+        raise ValueError(f"evidence limit must be between 1 and {MAX_EVIDENCE_EVENTS}")
+    if recent_history_limit is not None and (
+        isinstance(recent_history_limit, bool)
+        or not isinstance(recent_history_limit, int)
+        or recent_history_limit <= 0
+        or recent_history_limit > MAX_INSIGHT_HISTORY_WINDOW
+    ):
+        raise ValueError(
+            "recent history limit must be between 1 and "
+            f"{MAX_INSIGHT_HISTORY_WINDOW}"
+        )
+    normalized_types = {
+        event_type.strip()
+        for event_type in (event_types or ())
+        if isinstance(event_type, str) and event_type.strip()
+    }
+    history_root = resolve_history_root(context_path, config=config)
+    by_id: dict[str, dict[str, Any]] = {}
+    if recent_history_limit is None:
+        history_events = iter_history_events(
+            history_root,
+            event_types=normalized_types or None,
+            include_payloads=False,
+        )
+    else:
+        history_events = read_recent_history_events(
+            history_root,
+            limit=recent_history_limit,
+            event_types=normalized_types or None,
+        )
+    visible_scopes = frozenset({scope_id})
+    for event in history_events:
+        if not isinstance(event, Mapping):
+            continue
+        if exact_root and event.get("context_root") != str(context_path):
+            continue
+        evidence = _evidence_event(event, visible_scopes=visible_scopes)
+        if evidence is None:
+            continue
+        event_id = str(evidence["id"])
+        previous = by_id.get(event_id)
+        if previous is not None and previous != evidence:
+            raise ValueError(f"conflicting history events share evidence ID {event_id!r}")
+        by_id[event_id] = evidence
+
+    events = sorted(
+        by_id.values(),
+        key=lambda event: (
+            str(event["timestamp"]),
+            str(event["id"]),
+            _canonical_json(event),
+        ),
+    )[-limit:]
+    evidence_ids = tuple(str(event["id"]) for event in events)
+    digest = _packet_digest(scope_id, events)
+    return InsightEvidencePacket(
+        schema_version=INSIGHT_EVIDENCE_SCHEMA_VERSION,
+        scope_id=scope_id,
+        evidence_ids=evidence_ids,
+        evidence_digest=digest,
+        events=tuple(events),
+    )
 
 
 class InsightStore:
@@ -806,65 +951,13 @@ class InsightStore:
         behavior by default; scheduled reflection uses the bounded window.
         """
 
-        if limit <= 0 or limit > MAX_EVIDENCE_EVENTS:
-            raise ValueError(f"evidence limit must be between 1 and {MAX_EVIDENCE_EVENTS}")
-        if recent_history_limit is not None and (
-            isinstance(recent_history_limit, bool)
-            or not isinstance(recent_history_limit, int)
-            or recent_history_limit <= 0
-            or recent_history_limit > MAX_INSIGHT_HISTORY_WINDOW
-        ):
-            raise ValueError(
-                "recent history limit must be between 1 and "
-                f"{MAX_INSIGHT_HISTORY_WINDOW}"
-            )
-        normalized_types = {
-            event_type.strip()
-            for event_type in (event_types or ())
-            if isinstance(event_type, str) and event_type.strip()
-        }
-        history_root = resolve_history_root(self.context_path, config=self._config)
-        by_id: dict[str, dict[str, Any]] = {}
-        if recent_history_limit is None:
-            history_events = iter_history_events(
-                history_root,
-                event_types=normalized_types or None,
-                include_payloads=False,
-            )
-        else:
-            history_events = read_recent_history_events(
-                history_root,
-                limit=recent_history_limit,
-                event_types=normalized_types or None,
-            )
-        for event in history_events:
-            if not isinstance(event, Mapping):
-                continue
-            evidence = _evidence_event(event, visible_scopes=self.visible_scope_ids)
-            if evidence is None:
-                continue
-            event_id = str(evidence["id"])
-            previous = by_id.get(event_id)
-            if previous is not None and previous != evidence:
-                raise ValueError(f"conflicting history events share evidence ID {event_id!r}")
-            by_id[event_id] = evidence
-
-        events = sorted(
-            by_id.values(),
-            key=lambda event: (
-                str(event["timestamp"]),
-                str(event["id"]),
-                _canonical_json(event),
-            ),
-        )[-limit:]
-        evidence_ids = tuple(str(event["id"]) for event in events)
-        digest = _packet_digest(self.scope_id, events)
-        return InsightEvidencePacket(
-            schema_version=INSIGHT_EVIDENCE_SCHEMA_VERSION,
-            scope_id=self.scope_id,
-            evidence_ids=evidence_ids,
-            evidence_digest=digest,
-            events=tuple(events),
+        return _build_evidence_packet(
+            self.context_path,
+            self.scope_id,
+            config=self._config,
+            limit=limit,
+            event_types=event_types,
+            recent_history_limit=recent_history_limit,
         )
 
     def create_candidate(
@@ -1622,5 +1715,7 @@ __all__ = [
     "InsightStore",
     "assert_insight_artifact_reviewable",
     "insight_review_gate_binding",
+    "build_preview_packet",
+    "preview_reflection",
     "reflect_evidence",
 ]

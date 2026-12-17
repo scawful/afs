@@ -86,3 +86,12 @@ def test_agent_job_status_is_healthy_for_running_worker_and_empty_queue(tmp_path
 
     assert payload["watchdog"]["healthy"] is True
     assert payload["watchdog"]["warning_count"] == 0
+
+
+def test_worker_age_tolerates_padding_on_fractional_utc_timestamp() -> None:
+    from afs.agent_job_status import _age_seconds
+
+    now = datetime(2026, 3, 1, 23, tzinfo=timezone.utc)
+    assert _age_seconds("  2026-03-01T22:59:59.125Z\t", now) == 0.875
+    assert _age_seconds("2026-03-01T23:01:00", now) == 0
+    assert _age_seconds("2026-03-0 1T22:59:59Z", now) is None
