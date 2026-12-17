@@ -14,6 +14,7 @@ from .context_layout import LAYOUT_VERSION, detect_layout_version
 from .context_paths import resolve_mount_root
 from .models import MountType
 from .path_safety import assert_no_linklike_components
+from .work_claims import WorkClaimConflict, WorkClaimStore
 
 DESTRUCTIVE_MARKERS = (
     "rm -rf",
@@ -149,6 +150,7 @@ def run_agent_job_worker(
 
     queue = AgentJobQueue(context_path)
     run_store = AgentRunStore(context_path)
+    claim_store = WorkClaimStore(context_path)
     prompt_root, prompt_boundary = _agent_job_prompt_root(context_path)
     workspace_path = (workspace or Path.cwd()).expanduser().resolve()
     results: list[AgentJobWorkerResult] = []
@@ -187,19 +189,27 @@ def run_agent_job_worker(
             runnable_processed += 1
             continue
 
-        _write_prompt_file(
-            prompt_file,
-            worker_policy_prompt() + job.prompt.rstrip() + "\n",
-            prompt_root=prompt_root,
-            v2_boundary=prompt_boundary,
-        )
-        claimed = queue.claim(job.id, agent_name)
-        run = run_store.start(
-            claimed.title,
-            harness=agent_name,
-            workspace=str(workspace_path),
-            prompt=claimed.prompt,
-        )
+        try:
+            with claim_store.claiming(agent_name, "agent_job", job.id):
+                claimed = queue.claim(job.id, agent_name)
+        except (WorkClaimConflict, FileNotFoundError, ValueError):
+            continue
+        try:
+            _write_prompt_file(
+                prompt_file,
+                worker_policy_prompt() + claimed.prompt.rstrip() + "\n",
+                prompt_root=prompt_root,
+                v2_boundary=prompt_boundary,
+            )
+            run = run_store.start(
+                claimed.title,
+                harness=agent_name,
+                workspace=str(workspace_path),
+                prompt=claimed.prompt,
+            )
+        except Exception as exc:
+            queue.move(claimed.id, "failed", result=str(exc))
+            raise
         env = os.environ.copy()
         env.update(
             {

@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any
 from .base import BaseGenerator, GenerationResult, TrainingSample
 
 if TYPE_CHECKING:
-    from afs.generators.asar_validator import AsarValidator
     from afs.training.scoring import QualityScorer
 
 # The ASMElectra discriminator lives in the afs-scawful extension; core only
@@ -376,7 +375,7 @@ class ModelGenerator(BaseGenerator):
         self,
         config: ModelGeneratorConfig,
         discriminator: Any | None = None,
-        validator: AsarValidator | None = None,
+        validator: Any | None = None,
         scorer: QualityScorer | None = None,
     ):
         super().__init__(name="ModelGenerator", domain=config.domain)
@@ -446,11 +445,13 @@ class ModelGenerator(BaseGenerator):
         return self._discriminator
 
     @property
-    def validator(self) -> AsarValidator:
-        """Lazy load validator."""
+    def validator(self) -> Any:
+        """Lazy load optional domain validator provided by a companion extension."""
         if self._validator is None:
-            from afs.generators.asar_validator import AsarValidator, AsarValidatorConfig
-            self._validator = AsarValidator(AsarValidatorConfig())
+            raise ImportError(
+                "AsarValidator is not included in core afs; install a companion extension "
+                "or inject a validator instance."
+            )
         return self._validator
 
     def generate_one(

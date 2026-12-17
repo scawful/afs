@@ -20,7 +20,6 @@ from ..core import find_root, resolve_context_root
 from ..event_log import summarize_mcp_tool_usage
 from ..history import iter_history_events
 from ..manager import AFSManager
-from ..mcp_server import get_mcp_status
 from ..models import MountType
 from ..path_safety import assert_no_linklike_components
 from ..plugins import discover_extension_manifests, load_enabled_extensions
@@ -85,6 +84,8 @@ def collect_afs_health(config_path: Path | None = None) -> dict[str, Any]:
             mount_health = manager.context_health(context_root, profile_name=profile.name)
         except Exception:
             mounts = {}
+
+    from ..mcp_server import get_mcp_status
 
     embeddings = _embedding_index_health(profile.knowledge_mounts)
     mcp_status = get_mcp_status(config_path=config_path)

@@ -216,7 +216,7 @@ def collect_context_status(
         db_path = manager.resolve_mount_root(context_path, MountType.GLOBAL) / settings.db_filename
         if db_path.exists():
             try:
-                index = ContextSQLiteIndex(manager, context_path)
+                index = ContextSQLiteIndex(manager, context_path, read_only=True)
                 prefixes = (
                     visible_scope_prefixes(scope)
                     if scope.layout_version == LAYOUT_VERSION
@@ -315,7 +315,7 @@ def collect_context_diff(
             "total_changes": 0,
         }
 
-    index = ContextSQLiteIndex(manager, context_path)
+    index = ContextSQLiteIndex(manager, context_path, read_only=True)
     prefixes = (
         visible_scope_prefixes(scope)
         if scope.layout_version == LAYOUT_VERSION
@@ -406,7 +406,8 @@ def build_session_bootstrap(
     context_path = context_path.expanduser().resolve()
     resolved_scope = resolve_scope(context_path, requester_path=project_path)
     visible_scopes = list(visible_scope_ids(resolved_scope))
-    manager.register_agent(agent_name, context_path)
+    if record_event:
+        manager.register_agent(agent_name, context_path)
     context = manager.list_context(context_path=context_path)
     status = collect_context_status(manager, context_path, scoped=resolved_scope)
     diff = collect_context_diff(manager, context_path, scoped=resolved_scope)
@@ -491,7 +492,7 @@ def build_session_bootstrap(
     # Fall back to index-based freshness when filesystem scan is empty
     if not freshness_map:
         try:
-            index = ContextSQLiteIndex(manager, context_path)
+            index = ContextSQLiteIndex(manager, context_path, read_only=True)
             prefixes = (
                 visible_scope_prefixes(resolved_scope)
                 if resolved_scope.layout_version == LAYOUT_VERSION
@@ -1222,9 +1223,12 @@ def _collect_scratchpad(
 
     scoped_drafts: list[dict[str, Any]] = []
     try:
-        from .scratchpad import ScratchpadStore
+        from .scratchpad import ScratchpadStore, _scope_directory
 
         for scope_id in dict.fromkeys(scope_ids or visible_scope_ids(scope)):
+            notes_dir = scratchpad_root / _scope_directory(scope_id) / "notes"
+            if not notes_dir.exists() and not notes_dir.is_symlink():
+                continue
             store = ScratchpadStore(
                 context_path,
                 scope_id=scope_id,
@@ -1859,10 +1863,24 @@ def _collect_latest_handoff(
 ) -> dict[str, Any]:
     """Collect the latest handoff packet if available."""
     try:
+        from .artifacts import default_artifact_root, validate_scope_id
         from .handoff import HandoffPacket, HandoffStore
 
+        scratchpad_root = resolve_mount_root(context_path, MountType.SCRATCHPAD, config=config)
+        has_legacy = (scratchpad_root / "handoffs").exists() or (
+            scratchpad_root / "common" / "handoffs"
+        ).exists()
         packets: list[HandoffPacket] = []
         for scope_id in dict.fromkeys(scope_ids or ["common"]):
+            safe_scope = validate_scope_id(scope_id)
+            handoff_root = default_artifact_root(
+                context_path,
+                scope_id=safe_scope,
+                collection="handoffs",
+                config=config,
+            )
+            if not has_legacy and not handoff_root.exists() and not handoff_root.is_symlink():
+                continue
             store = HandoffStore(context_path, config=config, scope_id=scope_id)
             packet = store.read()
             if packet is not None:

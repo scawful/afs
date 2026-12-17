@@ -104,10 +104,58 @@ class WorkClaimStore:
         self.state_dir = self.context_path / AFS_STATE_DIR
         self.path = self.state_dir / DB_FILENAME
 
+    def _connect_readonly(self) -> sqlite3.Connection | None:
+        assert_no_linklike_components(self.path)
+        if not self.path.exists():
+            return None
+        base_uri = self.path.resolve().as_uri()
+        has_wal_sidecar = (
+            Path(f"{self.path}-wal").exists() or Path(f"{self.path}-shm").exists()
+        )
+        if not has_wal_sidecar:
+            try:
+                connection = sqlite3.connect(
+                    f"{base_uri}?mode=ro&immutable=1",
+                    uri=True,
+                    timeout=5.0,
+                    isolation_level=None,
+                )
+            except sqlite3.DatabaseError:
+                connection = sqlite3.connect(
+                    f"{base_uri}?mode=ro",
+                    uri=True,
+                    timeout=5.0,
+                    isolation_level=None,
+                )
+        else:
+            connection = sqlite3.connect(
+                f"{base_uri}?mode=ro",
+                uri=True,
+                timeout=5.0,
+                isolation_level=None,
+            )
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA busy_timeout=5000")
+            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"work claims store at {self.path} has schema v{version}; "
+                    f"this AFS understands v{SCHEMA_VERSION}"
+                )
+            if version < SCHEMA_VERSION:
+                connection.close()
+                return None
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
     def _connect(self) -> sqlite3.Connection:
+        existed = self.path.exists() or self.path.is_symlink()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         assert_no_linklike_components(self.state_dir, allow_missing=False)
-        if self.path.exists() or self.path.is_symlink():
+        if existed:
             assert_no_linklike_components(
                 self.path, boundary=self.state_dir, allow_missing=False
             )
@@ -115,17 +163,18 @@ class WorkClaimStore:
         connection.row_factory = sqlite3.Row
         try:
             connection.execute("PRAGMA busy_timeout=5000")
-            self._ensure_schema(connection)
-            try:
-                self.path.chmod(0o600)
-            except OSError:
-                pass
+            initialized = self._ensure_schema(connection)
+            if not existed or initialized:
+                try:
+                    self.path.chmod(0o600)
+                except OSError:
+                    pass
         except Exception:
             connection.close()
             raise
         return connection
 
-    def _ensure_schema(self, connection: sqlite3.Connection) -> None:
+    def _ensure_schema(self, connection: sqlite3.Connection) -> bool:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
         if version > SCHEMA_VERSION:
             raise RuntimeError(
@@ -136,6 +185,8 @@ class WorkClaimStore:
             connection.executescript(
                 f"BEGIN IMMEDIATE;{_SCHEMA}PRAGMA user_version={SCHEMA_VERSION};COMMIT;"
             )
+            return True
+        return False
 
     def _expire_unlocked(self, connection: sqlite3.Connection, now: datetime) -> int:
         cursor = connection.execute(
@@ -263,30 +314,60 @@ class WorkClaimStore:
             ).fetchone()
             return WorkClaim.from_row(refreshed)
 
-    def list_claimed(self, *, kind: str | None = None) -> list[WorkClaim]:
+    def clear(self, kind: str, work_id: str) -> bool:
+        """Release any active claim on *kind*/*work_id* without creating the store."""
+        work_kind = _validate_kind(kind)
+        wid = str(work_id).strip()
         assert_no_linklike_components(self.path)
         if not self.path.exists():
-            return []
+            return False
+        now = _iso(_now())
         with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                "UPDATE work_claims SET status='open', claimant='', lease_until='', "
+                "updated_at=? WHERE kind=? AND work_id=? AND status='claimed'",
+                (now, work_kind, wid),
+            )
+            return int(cursor.rowcount or 0) > 0
+
+    def list_claimed(self, *, kind: str | None = None) -> list[WorkClaim]:
+        validated_kind = _validate_kind(kind) if kind else None
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return []
+        with closing(readonly) as connection:
             sql = "SELECT * FROM work_claims WHERE status='claimed' AND lease_until>=?"
             now = _iso(_now())
-            if kind:
-                rows = connection.execute(sql + " AND kind=? ORDER BY updated_at", (now, _validate_kind(kind)))
+            if validated_kind:
+                rows = connection.execute(
+                    sql + " AND kind=? ORDER BY updated_at", (now, validated_kind)
+                )
             else:
                 rows = connection.execute(sql + " ORDER BY updated_at", (now,))
             return [WorkClaim.from_row(row) for row in rows]
 
     def get(self, kind: str, work_id: str) -> WorkClaim | None:
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                self._expire_unlocked(connection, _now())
-                row = connection.execute(
-                    "SELECT * FROM work_claims WHERE kind=? AND work_id=?",
-                    (_validate_kind(kind), str(work_id).strip()),
-                ).fetchone()
-                connection.execute("COMMIT")
-            except Exception:
-                connection.execute("ROLLBACK")
-                raise
-            return WorkClaim.from_row(row) if row else None
+        work_kind = _validate_kind(kind)
+        wid = str(work_id).strip()
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return None
+        with closing(readonly) as connection:
+            row = connection.execute(
+                "SELECT * FROM work_claims WHERE kind=? AND work_id=?",
+                (work_kind, wid),
+            ).fetchone()
+        if row is None:
+            return None
+        claim = WorkClaim.from_row(row)
+        if claim.status == "claimed" and claim.lease_until and claim.lease_until < _iso(_now()):
+            return WorkClaim(
+                kind=claim.kind,
+                work_id=claim.work_id,
+                claimant="",
+                lease_until="",
+                status="open",
+                created_at=claim.created_at,
+                updated_at=claim.updated_at,
+            )
+        return claim

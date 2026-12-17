@@ -80,3 +80,70 @@ def test_failed_retry_keeps_the_original_lease(tmp_path: Path) -> None:
         with store.claiming("cursor", "task", "existing"):
             raise ValueError("queue rejected")
     assert store.get("task", "existing") == original
+
+
+def test_get_is_readonly_and_does_not_create_db(tmp_path: Path) -> None:
+    store = WorkClaimStore(_context(tmp_path))
+    assert not store.path.exists()
+    assert store.get("task", "missing") is None
+    assert not store.path.exists()
+
+
+def test_task_complete_and_job_move_release_work_claims(tmp_path: Path) -> None:
+    from afs.agent_job_inbox import archive_agent_job
+    from afs.agent_jobs import AgentJobQueue
+    from afs.tasks import TaskQueue
+
+    ctx = _context(tmp_path)
+    store = WorkClaimStore(ctx)
+
+    tasks = TaskQueue(ctx)
+    task = tasks.create("finish work", created_by="tester")
+    with store.claiming("alice", "task", task.id):
+        tasks.claim(task.id, "alice")
+    assert store.get("task", task.id).status == "claimed"  # type: ignore[union-attr]
+    tasks.complete(task.id)
+    assert store.get("task", task.id).status == "open"  # type: ignore[union-attr]
+
+    jobs = AgentJobQueue(ctx)
+    job = jobs.create("run build", "echo ok", created_by="tester")
+    with store.claiming("alice", "agent_job", job.id):
+        jobs.claim(job.id, "alice")
+    assert store.get("agent_job", job.id).status == "claimed"  # type: ignore[union-attr]
+    jobs.move(job.id, "done")
+    assert store.get("agent_job", job.id).status == "open"  # type: ignore[union-attr]
+
+    job2 = jobs.create("archive me", "echo ok", created_by="tester")
+    with store.claiming("bob", "agent_job", job2.id):
+        jobs.claim(job2.id, "bob")
+    archive_agent_job(ctx, job2.id)
+    assert store.get("agent_job", job2.id).status == "open"  # type: ignore[union-attr]
+
+
+def test_worker_skips_claimed_job_without_writing_prompt_and_releases_on_finish(
+    tmp_path: Path,
+) -> None:
+    import sys
+
+    from afs.agent_job_worker import run_agent_job_worker
+    from afs.agent_jobs import AgentJobQueue
+
+    ctx = _context(tmp_path)
+    store = WorkClaimStore(ctx)
+    jobs = AgentJobQueue(ctx)
+    blocked = jobs.create("held elsewhere", "echo nope", created_by="tester")
+    runnable = jobs.create("run this", "echo ok", created_by="tester")
+    store.claim_work("other-worker", "agent_job", blocked.id, lease_seconds=300)
+
+    results = run_agent_job_worker(
+        ctx,
+        agent_name="worker-a",
+        command=f"{sys.executable} -c \"print('ok')\"",
+        workspace=tmp_path,
+        limit=2,
+    )
+    assert [r.job_id for r in results] == [runnable.id]
+    assert results[0].status == "done"
+    assert not (ctx / "scratchpad" / "agent_job_prompts" / f"{blocked.id}.md").exists()
+    assert (ctx / "scratchpad" / "agent_job_prompts" / f"{runnable.id}.md").is_file()
+    assert store.get("agent_job", runnable.id).status == "open"  # type: ignore[union-attr]

@@ -540,7 +540,7 @@ def check_context_index(config_path: Path | None = None) -> DiagnosticResult:
     try:
         from .context_index import ContextSQLiteIndex
 
-        index = ContextSQLiteIndex(manager, context_root)
+        index = ContextSQLiteIndex(manager, context_root, read_only=True)
     except Exception as exc:  # noqa: BLE001 - diagnostics must report index failures.
         return DiagnosticResult(
             name="context_index",
@@ -555,7 +555,8 @@ def check_context_index(config_path: Path | None = None) -> DiagnosticResult:
         return f"Rebuilt context index ({written} rows written, {deleted} rows deleted)"
 
     def _fix_vacuum_then_rebuild_if_needed() -> str:
-        vacuumed = index.maybe_vacuum(force=True)
+        writable = ContextSQLiteIndex(manager, context_root)
+        vacuumed = writable.maybe_vacuum(force=True)
         parts = [
             (
                 f"Vacuumed context index "
@@ -564,7 +565,7 @@ def check_context_index(config_path: Path | None = None) -> DiagnosticResult:
             if vacuumed.get("vacuumed")
             else "Context index VACUUM skipped"
         ]
-        if index.needs_health_refresh() or not index.has_entries():
+        if writable.needs_health_refresh() or not writable.has_entries():
             parts.append(_fix_rebuild())
         return "; ".join(parts)
 

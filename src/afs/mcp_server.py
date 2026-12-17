@@ -38,7 +38,6 @@ from .context_index import (
     OversizedIndexError,
 )
 from .context_layout import LAYOUT_VERSION, detect_layout_version
-from .context_pack import build_context_pack, render_context_pack
 from .context_paths import load_context_metadata
 from .core import find_existing_root
 from .discovery import discover_contexts
@@ -1710,6 +1709,8 @@ def _tool_session_pack(arguments: dict[str, Any], manager: AFSManager) -> dict[s
     model = arguments.get("model", "generic")
     if not isinstance(model, str):
         raise ValueError("model must be a string")
+    from .context_pack import build_context_pack
+
     return build_context_pack(
         manager,
         context_path,
@@ -4878,6 +4879,8 @@ def _get_prompt(
         return [{"role": "user", "content": {"type": "text", "text": text}}]
 
     if name == "afs.session.pack":
+        from .context_pack import build_context_pack, render_context_pack
+
         context_path, scoped = _resolve_mcp_scope(arguments, manager)
         payload = build_context_pack(
             manager,
@@ -5043,6 +5046,8 @@ def _get_prompt(
         task = arguments.get("task", "")
         if not isinstance(task, str) or not task.strip():
             raise ValueError("task argument is required")
+        from .context_pack import build_context_pack, render_context_pack
+
         context_path, scoped = _resolve_mcp_scope(arguments, manager)
         payload = build_context_pack(
             manager,

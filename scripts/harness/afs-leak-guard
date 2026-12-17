@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Scan staged diffs, stdin diffs, or push ranges against local deny-list regexes.
+
+Reads regexes (one per line; blank lines and `#` comments ignored) from
+`--patterns`, `AFS_LEAK_PATTERNS`, or `~/.config/afs/deny-patterns.txt`.
+Exits 0 if clean or no patterns file exists (pass `--require-patterns` to fail
+when missing), and exits 1 with remediation hints if any added line matches.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+DEFAULT_PATTERNS = Path.home() / ".config" / "afs" / "deny-patterns.txt"
+ZERO_OID = "0" * 40
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def load_patterns(path: Path) -> list[tuple[str, re.Pattern[str]]]:
+    if not path.is_file():
+        return []
+    compiled: list[tuple[str, re.Pattern[str]]] = []
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        compiled.append((line, re.compile(line, re.IGNORECASE)))
+    return compiled
+
+
+def scan_unified_diff(
+    diff_text: str, patterns: list[tuple[str, re.Pattern[str]]]
+) -> list[tuple[str, int, str, str]]:
+    hits: list[tuple[str, int, str, str]] = []
+    cur_file = "<unknown>"
+    cur_line = 0
+    for line in diff_text.splitlines():
+        if line.startswith("+++ b/"):
+            cur_file = line[6:]
+            continue
+        if line.startswith("+++ "):
+            cur_file = line[4:]
+            continue
+        match = HUNK_RE.match(line)
+        if match:
+            cur_line = int(match.group(1))
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added = line[1:]
+            for pat_str, pat in patterns:
+                if pat.search(added):
+                    hits.append((cur_file, cur_line, pat_str, added[:160]))
+                    break
+            cur_line += 1
+        elif not line.startswith("-"):
+            cur_line += 1
+    return hits
+
+
+def run_git(args: list[str]) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def scan_commit_messages(
+    rev_args: list[str], patterns: list[tuple[str, re.Pattern[str]]]
+) -> list[tuple[str, int, str, str]]:
+    out = run_git(["log", "--format=%H%n%B%x00", *rev_args])
+    hits: list[tuple[str, int, str, str]] = []
+    for entry in out.split("\x00"):
+        entry = entry.strip()
+        if not entry:
+            continue
+        oid, _, body = entry.partition("\n")
+        for idx, line in enumerate(body.splitlines(), start=1):
+            for pat_str, pat in patterns:
+                if pat.search(line):
+                    hits.append((f"commit:{oid[:10]}", idx, pat_str, line[:160]))
+                    break
+    return hits
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Public-repo leak guard.")
+    parser.add_argument(
+        "--mode",
+        choices=("pre-commit", "pre-push", "stdin"),
+        default="pre-commit",
+    )
+    parser.add_argument("--patterns", type=Path, default=None)
+    parser.add_argument("--require-patterns", action="store_true")
+    args = parser.parse_args(argv)
+
+    pat_path = args.patterns or Path(
+        os.environ.get("AFS_LEAK_PATTERNS", str(DEFAULT_PATTERNS))
+    ).expanduser()
+    if not pat_path.is_file():
+        if args.require_patterns:
+            print(f"afs-leak-guard: patterns file not found: {pat_path}", file=sys.stderr)
+            return 1
+        return 0
+
+    patterns = load_patterns(pat_path)
+    if not patterns:
+        return 0
+
+    hits: list[tuple[str, int, str, str]] = []
+    if args.mode == "pre-commit":
+        diff = run_git(["diff", "--cached", "-U0", "--no-color", "--no-ext-diff"])
+        hits = scan_unified_diff(diff, patterns)
+    elif args.mode == "stdin":
+        hits = scan_unified_diff(sys.stdin.read(), patterns)
+    elif args.mode == "pre-push":
+        for raw in sys.stdin.read().splitlines():
+            parts = raw.split()
+            if len(parts) < 4:
+                continue
+            local_oid, remote_oid = parts[1], parts[3]
+            if local_oid == ZERO_OID:
+                continue
+            if remote_oid == ZERO_OID:
+                rev_args = [local_oid, "--not", "--remotes"]
+                diff = run_git(
+                    ["log", "-p", "-U0", "--no-color", "--no-ext-diff", *rev_args]
+                )
+            else:
+                rev_args = [f"{remote_oid}..{local_oid}"]
+                diff = run_git(
+                    ["diff", "--no-color", "-U0", "--no-ext-diff", *rev_args]
+                )
+            hits.extend(scan_unified_diff(diff, patterns))
+            hits.extend(scan_commit_messages(rev_args, patterns))
+
+    if hits:
+        print(
+            f"Blocked by afs-leak-guard: {len(hits)} match(es) against {pat_path}.",
+            file=sys.stderr,
+        )
+        for fname, lineno, pat_str, snippet in hits[:20]:
+            print(f"  {fname}:{lineno}  /{pat_str}/  {snippet}", file=sys.stderr)
+        if len(hits) > 20:
+            print(f"  ... and {len(hits) - 20} more.", file=sys.stderr)
+        print(
+            "Move machine-local/private values to a gitignored *.local.json or redact before committing.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

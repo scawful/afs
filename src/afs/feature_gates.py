@@ -32,10 +32,20 @@ _INSTALL_HINTS: dict[FeatureName, str] = {
 }
 
 
+_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_VALUES = frozenset({"0", "false", "no", "off"})
+
+
 def _truthy(raw: str | None) -> bool:
     if raw is None:
         return False
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return raw.strip().lower() in _TRUTHY_VALUES
+
+
+def _falsy(raw: str | None) -> bool:
+    if raw is None:
+        return False
+    return raw.strip().lower() in _FALSY_VALUES
 
 
 def _marker_available(module_name: str) -> bool:
@@ -46,9 +56,16 @@ def _marker_available(module_name: str) -> bool:
 
 
 def feature_enabled(feature: FeatureName) -> bool:
-    """Return True when the feature env flag or an optional marker is present."""
-    if _truthy(os.environ.get(_ENV_KEYS[feature])):
+    """Return True when the feature env flag or an optional marker is present.
+
+    Explicit falsy env values (``0``, ``false``, ``no``, ``off``) disable the
+    feature even when an optional marker package is installed.
+    """
+    raw = os.environ.get(_ENV_KEYS[feature])
+    if _truthy(raw):
         return True
+    if _falsy(raw):
+        return False
     return any(_marker_available(name) for name in _MARKERS[feature])
 
 
