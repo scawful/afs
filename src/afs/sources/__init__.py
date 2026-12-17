@@ -16,6 +16,7 @@ from .registry import (
     load_source_provider_by_name,
     load_source_providers,
     materialize_source_records,
+    resolve_source_target_dir,
 )
 from .research import (
     ResearchProviderError,
@@ -40,4 +41,5 @@ __all__ = [
     "load_source_providers",
     "materialize_source_records",
     "normalize_research_records",
+    "resolve_source_target_dir",
 ]

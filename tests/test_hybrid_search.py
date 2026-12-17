@@ -765,3 +765,44 @@ def test_source_policy_digest_changes_when_foreign_root_is_excluded(
     from afs.hybrid_search import source_policy_digest
 
     assert source_policy_digest([unrestricted]) != source_policy_digest([restricted])
+
+
+def test_hybrid_search_denies_event_logs_and_broad_home_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from afs.hybrid_search import is_unsafe_crawl_root
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "notes.md").write_text("hygiene-canary real-note", encoding="utf-8")
+    (project / "events_20261101.jsonl").write_text(
+        '{"text": "hygiene-canary event-log"}\n', encoding="utf-8"
+    )
+    (project / "events_20261102.jsonl.gz").write_text(
+        "hygiene-canary archived-log", encoding="utf-8"
+    )
+
+    engine = HybridSearchEngine(tmp_path / "index")
+    result = engine.build([HybridSource(project, scope_id="project:alpha")])
+    response = engine.search(
+        "hygiene-canary",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="text",
+    )
+    assert result.indexed_files == 1
+    assert [hit.relative_path for hit in response.results] == ["notes.md"]
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    (fake_home / "stray.md").write_text("hygiene-canary home-stray", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    assert is_unsafe_crawl_root(fake_home) is True
+    assert is_unsafe_crawl_root(Path("/")) is True
+    assert is_unsafe_crawl_root(project) is False
+
+    home_result = engine.build([HybridSource(fake_home, scope_id="project:home")])
+    assert home_result.indexed_files == 0
+    assert any("broad home/filesystem root denied" in entry for entry in home_result.denied)

@@ -87,6 +87,8 @@ _HARD_DENY_GLOBS = (
     "service-account*.json",
     "*.sqlite-wal",
     "*.sqlite-shm",
+    "events_*.jsonl",
+    "events_*.jsonl.gz",
 )
 _SECRET_CONTENT = re.compile(
     r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|"
@@ -113,9 +115,33 @@ class SourcePolicy:
     exclude_globs: tuple[str, ...] = ()
     respect_gitignore: bool = True
     allow_hidden: bool = False
+    allow_broad_root: bool = False
     never_index: tuple[str, ...] = ()
     never_embed: tuple[str, ...] = ()
     sensitivity_prefixes: tuple[str, ...] = ()
+
+
+def is_hard_denied_filename(name: str) -> bool:
+    """Return True when a filename matches the built-in hard-deny secret/log globs."""
+    normalized = name.strip().lower()
+    if not normalized:
+        return False
+    return any(fnmatch.fnmatch(normalized, pattern.lower()) for pattern in _HARD_DENY_GLOBS)
+
+
+def is_unsafe_crawl_root(path: Path) -> bool:
+    """Return True for broad roots (filesystem root or user home) unsafe to crawl."""
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return True
+    if resolved == resolved.parent:
+        return True
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    return home is not None and resolved == home
 
 
 @dataclass(frozen=True)
@@ -1062,12 +1088,18 @@ def hybrid_hit_blocked(
 ) -> bool:
     """Apply export rules to a hybrid hit using v1 and v2 path spellings."""
 
-    source = Path(hit.source_path)
-    relative_paths = [hit.relative_path]
-    try:
-        context_relative = source.resolve().relative_to(context_root.expanduser().resolve())
-    except (OSError, ValueError):
-        context_relative = None
+    source_value = hit.source_path.strip()
+    relative_value = hit.relative_path.strip()
+    if not source_value and not relative_value:
+        return False
+    source = Path(source_value or relative_value)
+    relative_paths = [relative_value] if relative_value else []
+    context_relative: Path | None = None
+    if source_value:
+        try:
+            context_relative = source.resolve().relative_to(context_root.expanduser().resolve())
+        except (OSError, ValueError):
+            context_relative = None
     if context_relative is not None:
         relative_paths.append(context_relative.as_posix())
         parts = context_relative.parts
@@ -1085,6 +1117,7 @@ def hybrid_hit_blocked(
     return SensitivityRuleSet.from_patterns(patterns).blocked(
         source,
         relative_paths=relative_paths,
+        include_absolute_fallback=bool(source_value),
     )
 
 
@@ -1193,6 +1226,10 @@ def _iter_safe_source_files(
     if not root.is_dir():
         result.errors.append(f"{root}: source is not a file or directory")
         return
+    if not source.policy.allow_broad_root and is_unsafe_crawl_root(root):
+        result.denied.append(f"{root}: broad home/filesystem root denied")
+        result.skipped += 1
+        return
     if is_default_index_excluded(root):
         result.skipped += 1
         return
@@ -1200,6 +1237,15 @@ def _iter_safe_source_files(
     gitignore = load_ignore_file(root / ".afsignore")
     if source.policy.respect_gitignore:
         gitignore.extend(load_ignore_file(root / ".gitignore"))
+    context_root_for_ignore: Path | None = None
+    context_ignore: list[tuple[str, bool]] = []
+    resolved_excluded = excluded_root.resolve()
+    if resolved_excluded.name == "search" and resolved_excluded.parent.name == ".afs":
+        candidate_context_root = resolved_excluded.parent.parent
+        if root != candidate_context_root and _is_within(root, candidate_context_root):
+            context_ignore = load_ignore_file(candidate_context_root / ".afsignore")
+            if context_ignore:
+                context_root_for_ignore = candidate_context_root
     hard_files = (
         source.policy.max_files_active if source.active else source.policy.max_files_inactive
     )
@@ -1229,6 +1275,14 @@ def _iter_safe_source_files(
                     for denied_root in excluded_source_roots
                 )
                 or ignore_matches(rel + "/", gitignore)
+                or (
+                    context_root_for_ignore is not None
+                    and _is_within(resolved, context_root_for_ignore)
+                    and ignore_matches(
+                        resolved.relative_to(context_root_for_ignore).as_posix() + "/",
+                        context_ignore,
+                    )
+                )
             ):
                 continue
             safe_dirs.append(dirname)
@@ -1249,6 +1303,16 @@ def _iter_safe_source_files(
             if any(
                 _is_within(resolved, denied_root)
                 for denied_root in excluded_source_roots
+            ):
+                result.skipped += 1
+                continue
+            if (
+                context_root_for_ignore is not None
+                and _is_within(resolved, context_root_for_ignore)
+                and ignore_matches(
+                    resolved.relative_to(context_root_for_ignore).as_posix(),
+                    context_ignore,
+                )
             ):
                 result.skipped += 1
                 continue
@@ -1291,8 +1355,7 @@ def _path_allowed(
         return False
     if _is_hidden(relative_path, policy):
         return False
-    name = path.name.lower()
-    if any(fnmatch.fnmatch(name, pattern.lower()) for pattern in _HARD_DENY_GLOBS):
+    if is_hard_denied_filename(path.name):
         return False
     if policy.exclude_globs and any(
         fnmatch.fnmatch(relative_path, pattern) for pattern in policy.exclude_globs

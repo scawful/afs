@@ -104,9 +104,18 @@ def _sources_status(args: argparse.Namespace) -> int:
 
 def _sources_sync(args: argparse.Namespace) -> int:
     config, _manager, context_path = _load_manager_and_context(args)
+    raw_path = getattr(args, "path", None)
+    project_path = Path(raw_path).expanduser().resolve() if raw_path else None
+    scope_id = getattr(args, "scope", None)
+    common = bool(getattr(args, "common", False))
     try:
-        assert_source_materialization_supported(context_path)
-    except ValueError as exc:
+        assert_source_materialization_supported(
+            context_path,
+            project_path=project_path,
+            scope_id=scope_id,
+            common=common,
+        )
+    except (ValueError, PermissionError) as exc:
         print(str(exc))
         return 2
     try:
@@ -132,6 +141,9 @@ def _sources_sync(args: argparse.Namespace) -> int:
         provider_name=args.provider,
         records=records,
         dry_run=not bool(args.apply),
+        project_path=project_path,
+        scope_id=scope_id,
+        common=common,
     )
     if args.json:
         print(json.dumps(result.to_dict(), indent=2, default=str))
@@ -139,10 +151,7 @@ def _sources_sync(args: argparse.Namespace) -> int:
     action = "would write" if result.dry_run else "wrote"
     print(f"{action} {len(result.records)} record(s) under {result.target_dir}")
     if result.dry_run:
-        print(
-            "Dry run only. Re-run with --apply to write v1 "
-            ".context/items/sources files."
-        )
+        print(f"Dry run only. Re-run with --apply to write files under {result.target_dir}.")
     return 0
 
 
@@ -164,18 +173,24 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
 
     sync_parser = sub.add_parser(
         "sync",
-        help="Sync provider records into v1 .context/items (v2 scoped ingestion pending).",
+        help="Sync provider records into v1 .context/items or v2 scoped knowledge.",
     )
     sync_parser.add_argument("--provider", required=True, help="Provider name.")
     sync_parser.add_argument("--query", default="", help="Provider query/filter.")
     sync_parser.add_argument("--limit", type=int, default=50, help="Maximum records to request.")
-    sync_parser.add_argument("--path", help="Workspace/project path.")
+    sync_parser.add_argument("--path", help="Workspace/project path (resolves v2 project scope).")
+    sync_parser.add_argument("--scope", help="Explicit v2 scope id (common or project:<id>).")
+    sync_parser.add_argument(
+        "--common",
+        action="store_true",
+        help="Target v2 knowledge/common/sources/<provider>.",
+    )
     sync_parser.add_argument("--context-root", help="Context root override.")
     sync_parser.add_argument("--context-dir", help="Context dir name override.")
     sync_parser.add_argument(
         "--apply",
         action="store_true",
-        help="Write records to v1 .context/items (unavailable for v2).",
+        help="Write records to disk instead of running a dry run.",
     )
     sync_parser.add_argument("--json", action="store_true", help="Print JSON.")
     sync_parser.set_defaults(func=_sources_sync)

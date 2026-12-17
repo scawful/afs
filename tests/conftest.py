@@ -66,6 +66,7 @@ def _isolated_extension_discovery_and_registries(monkeypatch: pytest.MonkeyPatch
     import afs.extensions as extensions_module
     from afs.human_provenance import reset_confirmation_channels
     from afs.message_doorbell import reset_host_ringers
+    from afs.search_service import clear_search_providers
     from afs.session_brief import clear_brief_contributors
 
     monkeypatch.setattr(extensions_module, "_default_extension_dirs", lambda: [])
@@ -74,6 +75,7 @@ def _isolated_extension_discovery_and_registries(monkeypatch: pytest.MonkeyPatch
     monkeypatch.delenv("AFS_ENABLED_EXTENSIONS", raising=False)
     yield
     clear_brief_contributors()
+    clear_search_providers()
     reset_host_ringers()
     reset_confirmation_channels()
     extensions_module.clear_extension_import_roots()
