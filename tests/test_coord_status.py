@@ -25,10 +25,19 @@ def _manager(tmp_path: Path) -> tuple[AFSManager, Path, Path]:
 def test_frozen_slim_includes_swarm_coord_tools() -> None:
     assert {
         "handoff.ack",
+        "handoff.agree",
         "approvals.list",
         "task.list",
+        "coord.status",
+        "claim.acquire",
+        "claim.release",
+        "claim.list",
+        "work.ready",
+        "work.claim",
+        "work.update",
+        "afs.discover",
     } <= FROZEN_SLIM_MCP_TOOLS
-    assert len(FROZEN_SLIM_MCP_TOOLS) == 19
+    assert len(FROZEN_SLIM_MCP_TOOLS) == 28
 
 
 def test_build_coord_status_includes_open_tasks(tmp_path: Path) -> None:

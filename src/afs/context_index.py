@@ -26,6 +26,7 @@ from .sensitivity import (
     is_default_index_excluded,
     matches_path_rules,
 )
+from .sqlite_store import open_sqlite
 
 DEFAULT_DB_FILENAME = "context_index.sqlite3"
 DEFAULT_MAX_FILE_SIZE_BYTES = 256 * 1024
@@ -2336,37 +2337,12 @@ class ContextSQLiteIndex:
 
     def _open_connection(self, *, install_timeout: bool = False) -> sqlite3.Connection:
         self._assert_managed_db_safe(require_parent=True)
-        if self._read_only:
-            base_uri = self._db_path.resolve().as_uri()
-            has_wal_sidecar = (
-                Path(f"{self._db_path}-wal").exists()
-                or Path(f"{self._db_path}-shm").exists()
-            )
-            if not has_wal_sidecar:
-                try:
-                    connection = sqlite3.connect(
-                        f"{base_uri}?mode=ro&immutable=1",
-                        uri=True,
-                        timeout=5.0,
-                    )
-                except sqlite3.DatabaseError:
-                    connection = sqlite3.connect(
-                        f"{base_uri}?mode=ro",
-                        uri=True,
-                        timeout=5.0,
-                    )
-            else:
-                connection = sqlite3.connect(
-                    f"{base_uri}?mode=ro",
-                    uri=True,
-                    timeout=5.0,
-                )
-        else:
-            connection = sqlite3.connect(self._db_path, timeout=5.0)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA busy_timeout=5000")
-        if not self._read_only:
-            connection.execute("PRAGMA synchronous=NORMAL")
+        connection = open_sqlite(
+            self._db_path,
+            read_only=self._read_only,
+            busy_timeout_ms=5000,
+            immutable_if_no_wal=self._read_only,
+        )
         if install_timeout:
             self._install_query_timeout(connection)
         return connection

@@ -25,6 +25,7 @@ def _tool_alias_definition(
         tool,
         name=name,
         description=description or tool.description,
+        hidden=False,
     )
 
 
@@ -48,6 +49,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
             "additionalProperties": False,
         },
         handler=server._tool_fs_read,
+        hidden=True,
     )
     fs_write = MCPToolDefinition(
         name="fs.write",
@@ -69,6 +71,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
             "additionalProperties": False,
         },
         handler=server._tool_fs_write,
+        hidden=True,
     )
     fs_delete = MCPToolDefinition(
         name="fs.delete",
@@ -84,6 +87,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
             "additionalProperties": False,
         },
         handler=server._tool_fs_delete,
+        hidden=True,
     )
     fs_move = MCPToolDefinition(
         name="fs.move",
@@ -100,6 +104,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
             "additionalProperties": False,
         },
         handler=server._tool_fs_move,
+        hidden=True,
     )
     fs_list = MCPToolDefinition(
         name="fs.list",
@@ -115,6 +120,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
             "additionalProperties": False,
         },
         handler=server._tool_fs_list,
+        hidden=True,
     )
 
     return [
@@ -910,6 +916,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_hivemind_send,
+            hidden=True,
         ),
         MCPToolDefinition(
             name="hivemind.read",
@@ -930,6 +937,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_hivemind_read,
+            hidden=True,
         ),
         MCPToolDefinition(
             name="task.create",
@@ -1429,6 +1437,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_hivemind_subscribe,
+            hidden=True,
         ),
         MCPToolDefinition(
             name="hivemind.unsubscribe",
@@ -1448,6 +1457,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_hivemind_unsubscribe,
+            hidden=True,
         ),
         MCPToolDefinition(
             name="hivemind.reap",
@@ -1473,6 +1483,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_hivemind_reap,
+            hidden=True,
         ),
         MCPToolDefinition(
             name="embeddings.index",
@@ -1818,6 +1829,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_hivemind_cleanup,
+            hidden=True,
         ),
         MCPToolDefinition(
             name="memory.status",
@@ -1918,5 +1930,157 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                 "additionalProperties": False,
             },
             handler=server._tool_session_replay,
+        ),
+        MCPToolDefinition(
+            name="coord.status",
+            description="Read-only coordination summary: open tasks, jobs, approvals, and active claims.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    **_mcp_scope_properties(),
+                    "agent": {"type": "string", "description": "Optional agent name."},
+                },
+                "additionalProperties": False,
+            },
+            handler=server._tool_coord_status,
+            concurrent_safe=True,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="claim.acquire",
+            description="Acquire a leased path claim (returns fencing_token; errors on overlap).",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "context_path": {"type": "string"},
+                    "agent": {"type": "string"},
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "repo": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "lease_seconds": {"type": "integer", "default": 3600},
+                },
+                "required": ["agent", "paths"],
+                "additionalProperties": False,
+            },
+            handler=server._tool_claim_acquire,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="claim.release",
+            description="Release an active path claim, optionally guarded by fencing_token.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "context_path": {"type": "string"},
+                    "claim_id": {"type": "string"},
+                    "agent": {"type": "string"},
+                    "fencing_token": {"type": "integer"},
+                },
+                "required": ["claim_id", "agent"],
+                "additionalProperties": False,
+            },
+            handler=server._tool_claim_release,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="claim.list",
+            description="List active path claims in the context (read-only).",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "context_path": {"type": "string"},
+                    "agent": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            handler=server._tool_claim_list,
+            concurrent_safe=True,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="work.ready",
+            description="List unclaimed, unblocked tasks and/or queued agent jobs.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    **_mcp_scope_properties(),
+                    "kind": {"type": "string", "enum": ["all", "task", "agent_job"], "default": "all"},
+                    "limit": {"type": "integer", "default": 25},
+                },
+                "additionalProperties": False,
+            },
+            handler=server._tool_work_ready,
+            concurrent_safe=True,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="work.claim",
+            description="Atomically claim a task or agent job with a fenced lease.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    **_mcp_scope_properties(),
+                    "kind": {"type": "string", "enum": ["task", "agent_job"], "default": "task"},
+                    "work_id": {"type": "string"},
+                    "agent": {"type": "string"},
+                    "lease_seconds": {"type": "integer", "default": 3600},
+                },
+                "required": ["work_id", "agent"],
+                "additionalProperties": False,
+            },
+            handler=server._tool_work_claim,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="work.update",
+            description="Update status/result for a task or agent job.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    **_mcp_scope_properties(),
+                    "kind": {"type": "string", "enum": ["task", "agent_job"], "default": "task"},
+                    "work_id": {"type": "string"},
+                    "status": {"type": "string"},
+                    "result": {},
+                    "assigned_to": {"type": "string"},
+                    "run_id": {"type": "string"},
+                },
+                "required": ["work_id", "status"],
+                "additionalProperties": False,
+            },
+            handler=server._tool_work_update,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="handoff.agree",
+            description="Apply an explicit versioned task agreement event and return the derived board.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    **_mcp_scope_properties(),
+                    "event": {"type": "object"},
+                },
+                "required": ["event"],
+                "additionalProperties": False,
+            },
+            handler=server._tool_handoff_agree,
+            catalog="slim",
+        ),
+        MCPToolDefinition(
+            name="afs.discover",
+            description="Search all registered non-alias MCP tools by query or domain.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "default": ""},
+                    "domain": {"type": "string", "default": ""},
+                    "include_schema": {"type": "boolean", "default": False},
+                    "limit": {"type": "integer", "default": 15},
+                },
+                "additionalProperties": False,
+            },
+            handler=server._tool_afs_discover,
+            concurrent_safe=True,
+            catalog="slim",
         ),
     ]

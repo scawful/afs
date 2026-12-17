@@ -155,7 +155,9 @@ def _get_gws_client():
 
 def _read_agent_registry() -> list[dict[str, Any]]:
     """Read agent task registry if it exists."""
-    registry_path = Path.home() / ".afs" / "agent_registry.json"
+    from ..agent_registry import agent_registry_path
+
+    registry_path = agent_registry_path()
     if not registry_path.exists():
         return []
     try:

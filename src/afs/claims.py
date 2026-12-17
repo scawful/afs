@@ -18,8 +18,11 @@ from typing import Any
 
 from .context_layout import AFS_STATE_DIR
 from .path_safety import assert_no_linklike_components
+from .sqlite_store import open_sqlite
+from .state_machines import CLAIM_TRANSITIONS, ClaimStatus, validate_transition
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+_MIN_READABLE_SCHEMA_VERSION = 1
 DB_FILENAME = "claims.sqlite3"
 DEFAULT_LEASE_SECONDS = 3600
 
@@ -32,6 +35,7 @@ CREATE TABLE IF NOT EXISTS claims (
     paths_json TEXT NOT NULL,
     lease_until TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
+    fencing_token INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -45,9 +49,13 @@ CREATE INDEX IF NOT EXISTS idx_claims_agent
 class ClaimConflict(RuntimeError):
     """Raised when paths overlap an active claim held by another agent."""
 
-    def __init__(self, conflicts: list[dict[str, Any]]) -> None:
+    def __init__(
+        self, conflicts: list[dict[str, Any]], message: str | None = None
+    ) -> None:
         self.conflicts = conflicts
-        super().__init__(f"path claim conflict: {len(conflicts)} overlapping claim(s)")
+        super().__init__(
+            message or f"path claim conflict: {len(conflicts)} overlapping claim(s)"
+        )
 
 
 @dataclass
@@ -59,6 +67,7 @@ class Claim:
     paths: list[str] | None = None
     lease_until: str = ""
     status: str = "active"
+    fencing_token: int = 0
     created_at: str = ""
     updated_at: str = ""
 
@@ -75,6 +84,7 @@ class Claim:
             "paths": list(self.paths or []),
             "lease_until": self.lease_until,
             "status": self.status,
+            "fencing_token": self.fencing_token,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -93,6 +103,7 @@ class Claim:
             paths=[str(p) for p in paths],
             lease_until=str(data.get("lease_until") or ""),
             status=str(data.get("status") or "active"),
+            fencing_token=int(data.get("fencing_token") or 0),
             created_at=str(data.get("created_at") or ""),
             updated_at=str(data.get("updated_at") or ""),
         )
@@ -159,38 +170,90 @@ class ClaimStore:
         self.state_dir = self.context_path / AFS_STATE_DIR
         self.path = self.state_dir / DB_FILENAME
 
-    def _connect(self) -> sqlite3.Connection:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        assert_no_linklike_components(self.state_dir, allow_missing=False)
-        if self.path.exists() or self.path.is_symlink():
-            assert_no_linklike_components(
-                self.path, boundary=self.state_dir, allow_missing=False
-            )
-        connection = sqlite3.connect(str(self.path), timeout=5.0, isolation_level=None)
-        connection.row_factory = sqlite3.Row
+    def _connect_readonly(self) -> sqlite3.Connection | None:
+        assert_no_linklike_components(self.path)
+        if not self.path.exists():
+            return None
+        connection = open_sqlite(
+            self.path,
+            read_only=True,
+            busy_timeout_ms=5000,
+            immutable_if_no_wal=True,
+            isolation_level=None,
+        )
         try:
-            connection.execute("PRAGMA busy_timeout=5000")
-            self._ensure_schema(connection)
-            try:
-                self.path.chmod(0o600)
-            except OSError:
-                pass
+            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"claims store at {self.path} has schema v{version}; "
+                    f"this AFS understands v{SCHEMA_VERSION}"
+                )
+            if version < _MIN_READABLE_SCHEMA_VERSION:
+                connection.close()
+                return None
         except Exception:
             connection.close()
             raise
         return connection
 
-    def _ensure_schema(self, connection: sqlite3.Connection) -> None:
+    def _connect(self) -> sqlite3.Connection:
+        existed = self.path.exists() or self.path.is_symlink()
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        assert_no_linklike_components(self.state_dir, allow_missing=False)
+        if existed:
+            assert_no_linklike_components(
+                self.path, boundary=self.state_dir, allow_missing=False
+            )
+        connection = open_sqlite(
+            self.path,
+            busy_timeout_ms=5000,
+            isolation_level=None,
+        )
+        try:
+            initialized = self._ensure_schema(connection)
+            if not existed or initialized:
+                try:
+                    self.path.chmod(0o600)
+                except OSError:
+                    pass
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
+    def _ensure_schema(self, connection: sqlite3.Connection) -> bool:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
         if version > SCHEMA_VERSION:
             raise RuntimeError(
                 f"claims store at {self.path} has schema v{version}; "
                 f"this AFS understands v{SCHEMA_VERSION}"
             )
-        if version < SCHEMA_VERSION:
+        if version == 0:
+            connection.execute("PRAGMA journal_mode=WAL").fetchone()
             connection.executescript(
                 f"BEGIN IMMEDIATE;{_SCHEMA}PRAGMA user_version={SCHEMA_VERSION};COMMIT;"
             )
+            return True
+        if version < SCHEMA_VERSION:
+            connection.execute("PRAGMA journal_mode=WAL").fetchone()
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {
+                    str(row[1])
+                    for row in connection.execute("PRAGMA table_info(claims)").fetchall()
+                }
+                if "fencing_token" not in columns:
+                    connection.execute(
+                        "ALTER TABLE claims "
+                        "ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0"
+                    )
+                connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                connection.execute("COMMIT")
+            finally:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+            return True
+        return False
 
     def _expire_unlocked(self, connection: sqlite3.Connection, now: datetime) -> int:
         cursor = connection.execute(
@@ -234,9 +297,16 @@ class ClaimStore:
                     and paths_overlap(normalized, other.paths or [])
                 ]
                 if conflicts:
-                    connection.execute("ROLLBACK")
                     raise ClaimConflict(conflicts)
-                # Same agent overlapping paths: renew the existing claim in place.
+                next_token = (
+                    int(
+                        connection.execute(
+                            "SELECT COALESCE(MAX(fencing_token), 0) FROM claims"
+                        ).fetchone()[0]
+                    )
+                    + 1
+                )
+                # Same agent overlapping paths: merge and extend in place with a fresh token.
                 for other in active:
                     if other.agent == agent_name and paths_overlap(
                         normalized, other.paths or []
@@ -244,12 +314,14 @@ class ClaimStore:
                         merged = _normalize_paths([*(other.paths or []), *normalized])
                         connection.execute(
                             "UPDATE claims SET paths_json=?, repo=?, branch=?, "
-                            "lease_until=?, updated_at=? WHERE claim_id=?",
+                            "lease_until=?, fencing_token=?, updated_at=? "
+                            "WHERE claim_id=?",
                             (
                                 json.dumps(merged),
                                 repo or other.repo,
                                 branch or other.branch,
                                 lease_until,
+                                next_token,
                                 _iso(now),
                                 other.claim_id,
                             ),
@@ -263,8 +335,8 @@ class ClaimStore:
                 connection.execute(
                     "INSERT INTO claims ("
                     "claim_id, agent, repo, branch, paths_json, lease_until, "
-                    "status, created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+                    "status, fencing_token, created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
                     (
                         new_id,
                         agent_name,
@@ -272,22 +344,28 @@ class ClaimStore:
                         branch,
                         json.dumps(normalized),
                         lease_until,
+                        next_token,
                         _iso(now),
                         _iso(now),
                     ),
                 )
                 connection.execute("COMMIT")
-            except ClaimConflict:
-                raise
-            except Exception:
-                connection.execute("ROLLBACK")
-                raise
+            finally:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
             row = connection.execute(
                 "SELECT * FROM claims WHERE claim_id=?", (new_id,)
             ).fetchone()
             return Claim.from_row(row)
 
-    def renew(self, claim_id: str, *, agent: str, lease_seconds: int = DEFAULT_LEASE_SECONDS) -> Claim:
+    def renew(
+        self,
+        claim_id: str,
+        *,
+        agent: str,
+        lease_seconds: int = DEFAULT_LEASE_SECONDS,
+        fencing_token: int | None = None,
+    ) -> Claim:
         agent_name = str(agent).strip()
         if not agent_name:
             raise ValueError("agent is required")
@@ -304,31 +382,48 @@ class ClaimStore:
                     (claim_id,),
                 ).fetchone()
                 if row is None:
-                    connection.execute("ROLLBACK")
                     raise LookupError(f"active claim not found: {claim_id}")
                 claim = Claim.from_row(row)
                 if claim.agent != agent_name:
-                    connection.execute("ROLLBACK")
                     raise PermissionError(
                         f"claim {claim_id} is owned by {claim.agent}, not {agent_name}"
                     )
-                connection.execute(
-                    "UPDATE claims SET lease_until=?, updated_at=? WHERE claim_id=?",
-                    (lease_until, _iso(now), claim_id),
-                )
+                if fencing_token is not None:
+                    cursor = connection.execute(
+                        "UPDATE claims SET lease_until=?, updated_at=? "
+                        "WHERE claim_id=? AND status='active' AND fencing_token=?",
+                        (lease_until, _iso(now), claim_id, int(fencing_token)),
+                    )
+                    if cursor.rowcount == 0:
+                        raise ClaimConflict(
+                            [claim.to_dict()],
+                            message=(
+                                f"stale fencing token for claim {claim_id}: "
+                                f"expected {claim.fencing_token}, got {fencing_token}"
+                            ),
+                        )
+                else:
+                    connection.execute(
+                        "UPDATE claims SET lease_until=?, updated_at=? "
+                        "WHERE claim_id=? AND status='active'",
+                        (lease_until, _iso(now), claim_id),
+                    )
                 connection.execute("COMMIT")
-            except Exception:
-                try:
+            finally:
+                if connection.in_transaction:
                     connection.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-                raise
             refreshed = connection.execute(
                 "SELECT * FROM claims WHERE claim_id=?", (claim_id,)
             ).fetchone()
             return Claim.from_row(refreshed)
 
-    def release(self, claim_id: str, *, agent: str) -> Claim:
+    def release(
+        self,
+        claim_id: str,
+        *,
+        agent: str,
+        fencing_token: int | None = None,
+    ) -> Claim:
         agent_name = str(agent).strip()
         if not agent_name:
             raise ValueError("agent is required")
@@ -341,39 +436,59 @@ class ClaimStore:
                     "SELECT * FROM claims WHERE claim_id=?", (claim_id,)
                 ).fetchone()
                 if row is None:
-                    connection.execute("ROLLBACK")
                     raise LookupError(f"claim not found: {claim_id}")
                 claim = Claim.from_row(row)
                 if claim.agent != agent_name:
-                    connection.execute("ROLLBACK")
                     raise PermissionError(
                         f"claim {claim_id} is owned by {claim.agent}, not {agent_name}"
                     )
-                connection.execute(
-                    "UPDATE claims SET status='released', updated_at=? WHERE claim_id=?",
-                    (_iso(now), claim_id),
+                validate_transition(
+                    claim.status,
+                    ClaimStatus.RELEASED,
+                    CLAIM_TRANSITIONS,
+                    entity="claim",
+                    allow_same=False,
                 )
+                if fencing_token is not None:
+                    cursor = connection.execute(
+                        "UPDATE claims SET status='released', updated_at=? "
+                        "WHERE claim_id=? AND status='active' AND fencing_token=?",
+                        (_iso(now), claim_id, int(fencing_token)),
+                    )
+                    if cursor.rowcount == 0:
+                        raise ClaimConflict(
+                            [claim.to_dict()],
+                            message=(
+                                f"stale fencing token for claim {claim_id}: "
+                                f"expected {claim.fencing_token}, got {fencing_token}"
+                            ),
+                        )
+                else:
+                    connection.execute(
+                        "UPDATE claims SET status='released', updated_at=? "
+                        "WHERE claim_id=? AND status='active'",
+                        (_iso(now), claim_id),
+                    )
                 connection.execute("COMMIT")
-            except Exception:
-                try:
+            finally:
+                if connection.in_transaction:
                     connection.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-                raise
             refreshed = connection.execute(
                 "SELECT * FROM claims WHERE claim_id=?", (claim_id,)
             ).fetchone()
             return Claim.from_row(refreshed)
 
     def list_active(self, *, agent: str | None = None) -> list[Claim]:
-        assert_no_linklike_components(self.path)
-        if not self.path.exists():
+        readonly = self._connect_readonly()
+        if readonly is None:
             return []
-        with closing(self._connect()) as connection:
+        with closing(readonly) as connection:
             sql = "SELECT * FROM claims WHERE status='active' AND lease_until>=?"
             now = _iso(_now())
             if agent:
-                rows = connection.execute(sql + " AND agent=? ORDER BY created_at", (now, agent.strip()))
+                rows = connection.execute(
+                    sql + " AND agent=? ORDER BY created_at", (now, agent.strip())
+                )
             else:
                 rows = connection.execute(sql + " ORDER BY created_at", (now,))
             return [Claim.from_row(row) for row in rows]

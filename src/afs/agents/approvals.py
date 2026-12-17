@@ -36,6 +36,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ..sqlite_store import open_sqlite
+
 logger = logging.getLogger(__name__)
 
 # Actions that always require approval
@@ -506,11 +508,15 @@ def pending_snapshot(path: Path) -> list[ApprovalRequest] | None:
     if not db_path.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+        conn = open_sqlite(
+            db_path,
+            read_only=True,
+            busy_timeout_ms=1000,
+            immutable_if_no_wal=True,
+        )
     except sqlite3.Error:
         return None
     try:
-        conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT * FROM approval_requests WHERE status=? "
             "AND (expires_at='' OR expires_at>?) ORDER BY created_at, rowid",
@@ -591,14 +597,24 @@ class ApprovalGate:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            conn = sqlite3.connect(str(self._path), timeout=5.0, isolation_level=None)
+            conn = open_sqlite(
+                self._path,
+                busy_timeout_ms=5000,
+                isolation_level=None,
+            )
+        except sqlite3.OperationalError as exc:
+            raise ApprovalStateError(
+                f"approval store cannot be opened at {self._path}: {exc}"
+            ) from exc
+        except sqlite3.DatabaseError as exc:
+            raise ApprovalStateError(
+                f"approval store is unreadable at {self._path}; refusing to use it: {exc}"
+            ) from exc
         except sqlite3.Error as exc:
             raise ApprovalStateError(
                 f"approval store cannot be opened at {self._path}: {exc}"
             ) from exc
         try:
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout=5000")
             if not self._schema_ready:
                 self._ensure_schema(conn)
             yield conn

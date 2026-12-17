@@ -655,6 +655,197 @@ def handoff_folders_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _git_summary(project: Path) -> dict[str, Any]:
+    import subprocess
+
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(project), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return {"available": False, "branch": "", "status": [], "diff_stat": ""}
+        branch_proc = subprocess.run(
+            ["git", "-C", str(project), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        status_proc = subprocess.run(
+            ["git", "-C", str(project), "status", "--short"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        diff_proc = subprocess.run(
+            ["git", "-C", str(project), "diff", "--stat"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"available": False, "branch": "", "status": [], "diff_stat": ""}
+    status_lines = [line for line in status_proc.stdout.splitlines() if line.strip()][:50]
+    return {
+        "available": True,
+        "branch": branch_proc.stdout.strip(),
+        "status": status_lines,
+        "diff_stat": diff_proc.stdout.strip(),
+    }
+
+
+def _transcript_tail_summary(path: Path, *, max_lines: int = 20) -> list[dict[str, str]]:
+    from collections import deque
+
+    if not path.is_file():
+        raise FileNotFoundError(f"transcript not found: {path}")
+    tail: deque[str] = deque(maxlen=max_lines)
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if stripped:
+                tail.append(stripped)
+    entries: list[dict[str, str]] = []
+    for raw in tail:
+        try:
+            record = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        role = str(record.get("role") or record.get("type") or "event").strip()
+        text = ""
+        for key in ("summary", "content", "text", "message"):
+            value = record.get(key)
+            if isinstance(value, str) and value.strip():
+                text = " ".join(value.split())[:160]
+                break
+        if text:
+            entries.append({"role": role, "summary": text})
+    return entries
+
+
+def handoff_scaffold_command(args: argparse.Namespace) -> int:
+    """Generate a structured handoff draft (read-only unless ``--write`` is set)."""
+    from datetime import datetime, timezone
+
+    config = Path(args.config).expanduser().resolve() if args.config else None
+    manager = load_manager(config)
+    project, context, _override, _directory = resolve_context_paths(args, manager)
+    title = str(getattr(args, "title", "") or "Session handoff").strip() or "Session handoff"
+    generated_at = datetime.now(timezone.utc).isoformat()
+    git_info: dict[str, Any] = (
+        _git_summary(project)
+        if project.is_dir()
+        else {"available": False, "branch": "", "status": [], "diff_stat": ""}
+    )
+
+    open_tasks: list[dict[str, Any]] = []
+    if context.exists():
+        from ..scopes import resolve_scope
+        from ..tasks import TaskQueue
+
+        scoped = resolve_scope(context, requester_path=project, common=project == context)
+        for task in TaskQueue(context, scope_id=scoped.scope_id).list():
+            if task.status in {"pending", "claimed", "in_progress"}:
+                open_tasks.append(
+                    {
+                        "id": task.id,
+                        "status": task.status,
+                        "priority": task.priority,
+                        "title": task.title,
+                        "assigned_to": task.assigned_to,
+                    }
+                )
+        open_tasks = open_tasks[:15]
+
+    transcript_tail: list[dict[str, str]] = []
+    transcript_arg = getattr(args, "from_transcript", None)
+    if transcript_arg:
+        try:
+            transcript_tail = _transcript_tail_summary(
+                Path(transcript_arg).expanduser().resolve()
+            )
+        except OSError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
+    lines = [
+        f"# {title}",
+        "",
+        f"- Generated: {generated_at}",
+        f"- Project: {project}",
+    ]
+    if git_info["available"]:
+        lines.append(f"- Branch: {git_info['branch']}")
+    lines.extend(["", "## Goal", "", "_TODO: summarize objective and done criteria._", ""])
+    lines.extend(["## Workspace Changes", ""])
+    if git_info["available"] and git_info["status"]:
+        lines.extend(f"- `{item}`" for item in git_info["status"])
+        if git_info["diff_stat"]:
+            lines.extend(["", "```text", git_info["diff_stat"], "```"])
+    else:
+        lines.append("_No uncommitted git changes detected._")
+    lines.extend(["", "## Open Tasks", ""])
+    if open_tasks:
+        for open_task in open_tasks:
+            owner = f" ({open_task['assigned_to']})" if open_task["assigned_to"] else ""
+            lines.append(
+                f"- `{open_task['id']}` [{open_task['status']}] p{open_task['priority']}{owner}: {open_task['title']}"
+            )
+    else:
+        lines.append("_No open tasks._")
+    if transcript_tail:
+        lines.extend(["", "## Recent Transcript Tail", ""])
+        for entry in transcript_tail:
+            lines.append(f"- **{entry['role']}**: {entry['summary']}")
+    lines.extend(["", "## Verification & Next Steps", "", "- [ ] _TODO_", ""])
+    markdown = "\n".join(lines)
+
+    written_path: str | None = None
+    if getattr(args, "write", False):
+        from ..atomic_io import atomic_write_text
+        from ..path_safety import assert_no_linklike_components
+
+        output_arg = getattr(args, "output", None)
+        if output_arg:
+            target = Path(output_arg).expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            scratch = context / "scratchpad"
+            scratch.mkdir(parents=True, exist_ok=True)
+            assert_no_linklike_components(scratch, allow_missing=False)
+            target = scratch / f"handoff-draft-{stamp}.md"
+            assert_no_linklike_components(target, boundary=scratch)
+        atomic_write_text(target, markdown)
+        written_path = str(target)
+
+    payload: dict[str, Any] = {
+        "title": title,
+        "generated_at": generated_at,
+        "project": str(project),
+        "git": git_info,
+        "open_tasks": open_tasks,
+        "transcript_tail": transcript_tail,
+        "markdown": markdown,
+    }
+    if written_path is not None:
+        payload["written_path"] = written_path
+
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+    else:
+        print(markdown, end="")
+    return 0
+
+
 def handoff_close_command(args: argparse.Namespace) -> int:
     store, _project_id = _handoff_store(args)
     if not store.close(args.identifier, actor=args.by, reason=args.reason or ""):
@@ -1157,6 +1348,29 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     handoff_folders.add_argument("--limit", type=int, default=15)
     handoff_folders.add_argument("--json", action="store_true")
     handoff_folders.set_defaults(func=handoff_folders_command)
+
+    handoff_scaffold = handoff_commands.add_parser(
+        "scaffold",
+        help="Generate a structured handoff draft from git, open tasks, and transcript tail.",
+    )
+    _add_context_args(handoff_scaffold)
+    handoff_scaffold.add_argument("--title", default="Session handoff", help="Draft heading.")
+    handoff_scaffold.add_argument(
+        "--from-transcript",
+        dest="from_transcript",
+        help="Optional JSONL transcript path (tails last 20 entries).",
+    )
+    handoff_scaffold.add_argument(
+        "--write",
+        action="store_true",
+        help="Write the draft to disk (read-only by default).",
+    )
+    handoff_scaffold.add_argument(
+        "--output",
+        help="Destination path when --write is set (defaults to scratchpad/handoff-draft-<ts>.md).",
+    )
+    handoff_scaffold.add_argument("--json", action="store_true")
+    handoff_scaffold.set_defaults(func=handoff_scaffold_command)
 
     messages = subparsers.add_parser(
         "messages",
