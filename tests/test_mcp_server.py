@@ -308,6 +308,7 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
     monkeypatch.delenv("AFS_TOOL_PROFILE", raising=False)
     monkeypatch.delenv(MCP_TOOL_CATALOG_ENV, raising=False)
     monkeypatch.setenv(MCP_TOOL_NAME_STYLE_ENV, "claude")
+    monkeypatch.chdir(tmp_path)
     manager = _make_manager(tmp_path)
     registry = build_mcp_registry(manager)
 
@@ -359,7 +360,9 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
             "method": "tools/call",
             "params": {
                 "name": "context_status",
-                "arguments": {},
+                "arguments": {
+                    "context_path": str(manager.config.general.context_root),
+                },
             },
         },
         manager,
@@ -379,6 +382,7 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
     monkeypatch.delenv("AFS_TOOL_PROFILE", raising=False)
     monkeypatch.delenv(MCP_TOOL_CATALOG_ENV, raising=False)
     monkeypatch.setenv(MCP_TOOL_NAME_STYLE_ENV, "claude")
+    monkeypatch.chdir(tmp_path)
     manager = _make_manager(tmp_path)
     registry = build_mcp_registry(manager)
     registry.add_tool(
@@ -408,7 +412,11 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
             "method": "tools/call",
             "params": {
                 "name": "messages_send",
-                "arguments": {"from": "codex", "text": "alias stays on core"},
+                "arguments": {
+                    "context_path": str(manager.config.general.context_root),
+                    "from": "codex",
+                    "text": "alias stays on core",
+                },
             },
         },
         manager,
