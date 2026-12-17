@@ -740,9 +740,11 @@ def handoff_scaffold_command(args: argparse.Namespace) -> int:
     project, context, _override, _directory = resolve_context_paths(args, manager)
     title = str(getattr(args, "title", "") or "Session handoff").strip() or "Session handoff"
     generated_at = datetime.now(timezone.utc).isoformat()
-    git_info = _git_summary(project) if project.is_dir() else {
-        "available": False, "branch": "", "status": [], "diff_stat": ""
-    }
+    git_info: dict[str, Any] = (
+        _git_summary(project)
+        if project.is_dir()
+        else {"available": False, "branch": "", "status": [], "diff_stat": ""}
+    )
 
     open_tasks: list[dict[str, Any]] = []
     if context.exists():

@@ -10,10 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    import numpy as np
+from typing import Any
 
 from .embeddings import QWEN3_QUERY_INSTRUCTION
 from .hybrid_search import HybridSearchHit

@@ -580,14 +580,15 @@ def work_ready_command(args: argparse.Namespace) -> int:
                 }
             )
     items.sort(key=lambda row: (int(row.get("priority", 5)), str(row["id"])))
-    payload = {"items": items[:limit], "total": len(items)}
+    selected = items[:limit]
+    payload: dict[str, Any] = {"items": selected, "total": len(items)}
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2))
         return 0
-    if not payload["items"]:
+    if not selected:
         print("no ready work")
         return 0
-    for item in payload["items"]:
+    for item in selected:
         print(f"{item['kind']}\t{item['id']}\tp{item['priority']}\t{item['title']}")
     return 0
 

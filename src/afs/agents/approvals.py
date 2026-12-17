@@ -602,6 +602,14 @@ class ApprovalGate:
                 busy_timeout_ms=5000,
                 isolation_level=None,
             )
+        except sqlite3.OperationalError as exc:
+            raise ApprovalStateError(
+                f"approval store cannot be opened at {self._path}: {exc}"
+            ) from exc
+        except sqlite3.DatabaseError as exc:
+            raise ApprovalStateError(
+                f"approval store is unreadable at {self._path}; refusing to use it: {exc}"
+            ) from exc
         except sqlite3.Error as exc:
             raise ApprovalStateError(
                 f"approval store cannot be opened at {self._path}: {exc}"
