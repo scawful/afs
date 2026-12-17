@@ -65,7 +65,9 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 
 def fsync_file(path: Path) -> None:
-    with path.open("rb") as handle:
+    # The Windows CRT cannot commit a read-only descriptor. Reopen the
+    # generated database for update without creating or truncating it.
+    with path.open("r+b" if os.name == "nt" else "rb") as handle:
         os.fsync(handle.fileno())
 
 
