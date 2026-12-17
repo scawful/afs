@@ -221,3 +221,25 @@ def test_agent_run_store_rejects_path_like_record_ids(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="safe identifier"):
         store.get("../outside")
+
+
+def test_agent_run_rejects_mutations_after_terminal_and_serializes_events(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    ctx = tmp_path / ".context"
+    (ctx / "scratchpad").mkdir(parents=True)
+    store = AgentRunStore(ctx)
+    run = store.start("concurrent test")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda i: store.record_event(run.id, "step", summary=f"s{i}"), range(12)))
+
+    mid = store.get(run.id)
+    assert mid is not None
+    assert len(mid.events) == 13  # 1 start + 12 step events
+
+    store.finish(run.id, status="done", summary="all set")
+    with pytest.raises(ValueError, match="already done"):
+        store.record_event(run.id, "late", summary="too late")
+    with pytest.raises(ValueError, match="already done"):
+        store.finish(run.id, status="failed", summary="double finish")

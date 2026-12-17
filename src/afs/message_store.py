@@ -24,6 +24,7 @@ from .path_safety import assert_no_linklike_components
 
 SCHEMA_VERSION = 2
 DB_FILENAME = "messages.sqlite3"
+ACK_STATUSES = frozenset({"read", "done"})
 _BROADCAST_TOKENS = frozenset({"all", "*", "everyone"})
 _RECIPIENT_SEPARATORS = re.compile(r"[,/;]+")
 
@@ -550,6 +551,8 @@ class MessageStore:
         note: str,
         at: str,
     ) -> list[dict[str, str]]:
+        if status not in ACK_STATUSES:
+            raise ValueError(f"status must be one of {', '.join(sorted(ACK_STATUSES))}")
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -560,24 +563,55 @@ class MessageStore:
                 if found is None:
                     connection.execute("ROLLBACK")
                     raise KeyError(f"message not found: {message_id}")
-                connection.execute(
+                existing = connection.execute(
                     """
-                    INSERT INTO message_acks (message_id, by_norm, status, note, at)
-                    VALUES (?, ?, ?, ?, ?)
+                    SELECT status, note FROM message_acks
+                    WHERE message_id = ? AND by_norm = ?
                     """,
-                    (message_id, by_norm, status, note, at),
+                    (message_id, by_norm),
+                ).fetchall()
+                redundant = any(
+                    (row["status"] == status and row["note"] == note)
+                    or (row["status"] == "done" and status == "read" and not note)
+                    for row in existing
                 )
-                connection.execute(
-                    "UPDATE messages SET revision = revision + 1 WHERE id = ?",
+                if redundant:
+                    connection.execute("ROLLBACK")
+                else:
+                    connection.execute(
+                        """
+                        INSERT INTO message_acks (message_id, by_norm, status, note, at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (message_id, by_norm, status, note, at),
+                    )
+                    connection.execute(
+                        "UPDATE messages SET revision = revision + 1 WHERE id = ?",
+                        (message_id,),
+                    )
+                    connection.execute("COMMIT")
+                rows = connection.execute(
+                    """
+                    SELECT by_norm, status, note, at
+                    FROM message_acks
+                    WHERE message_id = ?
+                    ORDER BY id ASC
+                    """,
                     (message_id,),
-                )
-                connection.execute("COMMIT")
+                ).fetchall()
             except KeyError:
                 raise
             except Exception:
-                connection.execute("ROLLBACK")
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
                 raise
-        return self.acks(message_id)
+        records: list[dict[str, str]] = []
+        for row in rows:
+            record = {"by": row["by_norm"], "status": row["status"], "at": row["at"]}
+            if row["note"]:
+                record["note"] = row["note"]
+            records.append(record)
+        return records
 
     def cleanup_stats(
         self,
