@@ -134,10 +134,13 @@ def test_folders_that_are_not_linked_worktrees_keep_the_normal_result(
     broken = home / "broken"
     broken.mkdir()
     (broken / ".git").write_text("not a git link\n", encoding="utf-8")
+    empty_link = home / ".git" / "worktrees" / "empty-link"
+    empty_link.mkdir(parents=True)
+    (empty_link / ".git").write_text("gitdir:   \n", encoding="utf-8")
     clone = home / "clone"
     _git(home, "clone", "-q", str(main_checkout), str(clone))
 
-    for folder in (plain, broken, clone):
+    for folder in (plain, broken, empty_link, clone):
         assert find_existing_root(folder) == home / ".context"
     assert find_existing_root(main_checkout) == main_checkout / ".context"
 

@@ -52,8 +52,11 @@ def worktree_main_root(marker: Path) -> Path | None:
         return None
     if not text.startswith("gitdir:"):
         return None
+    raw_gitdir = text.removeprefix("gitdir:").strip()
+    if not raw_gitdir:
+        return None
     # Git can write the link relative to the worktree (worktree.useRelativePaths).
-    gitdir = Path(os.path.normpath(marker.parent / text.removeprefix("gitdir:").strip()))
+    gitdir = Path(os.path.normpath(marker.parent / raw_gitdir))
     if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
         return None
     return gitdir.parent.parent.parent
