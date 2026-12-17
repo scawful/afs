@@ -103,7 +103,22 @@ def _load_manager_context_and_config_path(
 def init_command(args: argparse.Namespace) -> int:
     """Initialize AFS context/root."""
     from ..config import load_config_model
+    from ..profiles import (
+        WORK_LITE_ENV_DEFAULTS,
+        WORK_LITE_PROFILE_NAME,
+        apply_work_lite_preset,
+    )
+    from ..runtime_paths import default_config_root, default_workspace_root
     from ..schema import GeneralConfig
+
+    profile_arg = str(getattr(args, "profile", None) or "").strip()
+    if profile_arg and profile_arg != WORK_LITE_PROFILE_NAME:
+        print(
+            f"unknown init profile {profile_arg!r}; supported: {WORK_LITE_PROFILE_NAME}",
+            file=sys.stderr,
+        )
+        return 2
+    is_work_lite = profile_arg == WORK_LITE_PROFILE_NAME
 
     config_path: Path | None = Path(args.config) if args.config else Path.cwd() / "afs.toml"
     if args.no_config:
@@ -124,7 +139,12 @@ def init_command(args: argparse.Namespace) -> int:
     else:
         context_root = GeneralConfig().context_root
 
-    ensure_context_root(context_root)
+    if is_work_lite:
+        from ..context_layout import scaffold_v2
+
+        scaffold_v2(context_root)
+    else:
+        ensure_context_root(context_root)
 
     if args.link_context:
         link_path = (workspace_path or Path.cwd()).resolve() / ".context"
@@ -136,10 +156,32 @@ def init_command(args: argparse.Namespace) -> int:
             print(f"Config exists, not modified: {config_path}")
         else:
             config = build_config(context_root, workspace_path, args.workspace_name)
+            if is_work_lite:
+                apply_work_lite_preset(config)
             write_config(config_path, config)
             print(f"Wrote config: {config_path}")
 
     print(f"Context root: {context_root}")
+    if is_work_lite:
+        import shlex
+
+        config_home = (
+            config_path.expanduser().resolve().parent
+            if config_path is not None
+            else default_config_root()
+        )
+        workspace_root = (
+            workspace_path.expanduser().resolve()
+            if workspace_path is not None
+            else default_workspace_root()
+        )
+        print()
+        print("Shell exports (work-lite):")
+        print(f"export AFS_CONFIG_HOME={shlex.quote(str(config_home))}")
+        print(f"export AFS_CONTEXT_ROOT={shlex.quote(str(context_root))}")
+        print(f"export AFS_WORKSPACE_ROOT={shlex.quote(str(workspace_root))}")
+        for key, value in WORK_LITE_ENV_DEFAULTS:
+            print(f"export {key}={shlex.quote(value)}")
     print()
     print(_hint("Next steps:"))
     print(_hint("  afs status                      # verify context health"))
@@ -2351,6 +2393,10 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     init_parser.add_argument("--workspace-name", help="Workspace label/description.")
     init_parser.add_argument(
         "--link-context", action="store_true", help="Symlink .context to context root."
+    )
+    init_parser.add_argument(
+        "--profile",
+        help="Optional profile preset (e.g. work-lite for fail-closed v2 defaults).",
     )
     init_parser.set_defaults(func=init_command)
 
