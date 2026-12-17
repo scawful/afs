@@ -298,8 +298,13 @@ def test_rrf_ranking_is_deterministic_and_reports_signal_provenance(tmp_path: Pa
     assert [hit.to_dict() for hit in first.results] == [hit.to_dict() for hit in second.results]
     assert first.results[0].relative_path == "renderer.md"
     assert {"exact", "symbol"}.issubset(first.results[0].signals)
+    assert first.results[0].authority == pytest.approx(1.0)
     assert first.results[0].score == pytest.approx(
-        sum(1.0 / (60 + int(signal["rank"])) for signal in first.results[0].signals.values())
+        first.results[0].authority
+        * sum(
+            float(signal["weight"]) / (60 + int(signal["rank"]))
+            for signal in first.results[0].signals.values()
+        )
     )
 
 
@@ -806,3 +811,413 @@ def test_hybrid_search_denies_event_logs_and_broad_home_root(
     home_result = engine.build([HybridSource(fake_home, scope_id="project:home")])
     assert home_result.indexed_files == 0
     assert any("broad home/filesystem root denied" in entry for entry in home_result.denied)
+
+
+def test_per_document_chunk_dedup_prevents_single_long_file_crowding_top_k(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "project"
+    source.mkdir()
+    repeated = " ".join(["telemetry pipeline metrics summary"] * 40)
+    (source / "long_report.md").write_text(
+        f"# Telemetry Overview\n{repeated}\n",
+        encoding="utf-8",
+    )
+    (source / "concise_guide.md").write_text(
+        "# Concise Telemetry Guide\ntelemetry pipeline metrics runbook\n",
+        encoding="utf-8",
+    )
+    engine = HybridSearchEngine(tmp_path / "index")
+    build = engine.build(
+        [HybridSource(source, scope_id="project:alpha")],
+        chunk_tokens=40,
+        chunk_overlap=5,
+    )
+    assert build.chunks_written > 3
+
+    deduped = engine.search(
+        "telemetry pipeline metrics",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="text",
+        top_k=2,
+    )
+    assert len(deduped.results) == 2
+    assert {hit.relative_path for hit in deduped.results} == {
+        "long_report.md",
+        "concise_guide.md",
+    }
+
+    uncapped = engine.search(
+        "telemetry pipeline metrics",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="text",
+        top_k=5,
+        max_chunks_per_doc=0,
+    )
+    long_hits = [hit for hit in uncapped.results if hit.relative_path == "long_report.md"]
+    assert len(long_hits) >= 2
+
+    with pytest.raises(ValueError, match="max_chunks_per_doc"):
+        engine.search(
+            "telemetry",
+            scope_ids=["project:alpha"],
+            include_common=False,
+            mode="text",
+            max_chunks_per_doc=-1,
+        )
+
+
+def test_authority_weights_rank_canonical_knowledge_above_handoffs_and_scratchpad(
+    tmp_path: Path,
+) -> None:
+    context = tmp_path / ".context"
+    scaffold_v2(context)
+    knowledge = context / "knowledge" / "common"
+    memory = context / "memory" / "common"
+    handoffs = memory / "handoffs" / "session-1234"
+    scratchpad = context / "scratchpad" / "common"
+    history = context / "history" / "common"
+    for directory in (knowledge, handoffs, scratchpad, history):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    (knowledge / "deployment_architecture.md").write_text(
+        "# Deployment Architecture\n"
+        "Primary service rollout topology, blue-green cutover, and canary verification.\n",
+        encoding="utf-8",
+    )
+    (handoffs / "2026-10-01T120000Z--rollout-canary-cutover-handoff--abcd.md").write_text(
+        "# Rollout Canary Cutover Handoff\n"
+        "Temporary handoff mentioning blue-green cutover and canary verification.\n"
+        "Unique marker: handoff_only_checkpoint_token.\n",
+        encoding="utf-8",
+    )
+    (scratchpad / "state.md").write_text(
+        "# Active Scratchpad\n"
+        "Working notes on blue-green cutover and canary verification.\n",
+        encoding="utf-8",
+    )
+    (history / "events.jsonl").write_text(
+        '{"event":"rollout","note":"blue-green cutover canary verification"}\n',
+        encoding="utf-8",
+    )
+
+    engine = HybridSearchEngine(context / ".afs" / "search")
+    engine.build(
+        [
+            HybridSource(knowledge, scope_id="common", project_terms=("common", "knowledge")),
+            HybridSource(memory, scope_id="common", project_terms=("common", "memory")),
+            HybridSource(scratchpad, scope_id="common", project_terms=("common", "scratchpad")),
+            HybridSource(history, scope_id="common", project_terms=("common", "history")),
+        ]
+    )
+
+    canonical = engine.search(
+        "rollout blue-green cutover canary verification",
+        scope_ids=[],
+        include_common=True,
+        mode="text",
+        top_k=5,
+    )
+    assert canonical.results[0].relative_path == "deployment_architecture.md"
+    assert canonical.results[0].authority > 1.0
+    handoff_hits = [hit for hit in canonical.results if "handoffs/" in hit.relative_path]
+    assert handoff_hits
+    assert handoff_hits[0].authority < 1.0
+
+    # Handoffs remain directly retrievable when uniquely matched.
+    handoff_only = engine.search(
+        "handoff_only_checkpoint_token",
+        scope_ids=[],
+        include_common=True,
+        mode="text",
+        top_k=5,
+    )
+    assert handoff_only.results
+    assert "handoffs/" in handoff_only.results[0].relative_path
+
+
+def test_short_tokens_and_stopwords_do_not_hijack_path_or_project_ranking(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "knowledge" / "common"
+    (source / "profile").mkdir(parents=True)
+    (source / "wiki").mkdir(parents=True)
+    (source / "profile" / "report.md").write_text(
+        "# Review of Quarterly Metrics\n"
+        "## Section 3 of 3 Overview\n"
+        "Historical quarterly numbers and charts with no mention of the runtime.\n",
+        encoding="utf-8",
+    )
+    (source / "wiki" / "sandbox-modes.org").write_text(
+        ":PROPERTIES:\n"
+        ":ID: 12345\n"
+        ":END:\n"
+        "#+title: Sandbox Execution Modes\n\n"
+        "* Mode Summary\n"
+        "WidgetSandboxRunner and ContainerHarness are 3 of 3 live in production.\n",
+        encoding="utf-8",
+    )
+
+    engine = HybridSearchEngine(tmp_path / "index")
+    engine.build([HybridSource(source, scope_id="common", project_terms=("common", "knowledge"))])
+
+    response = engine.search(
+        "WidgetSandboxRunner ContainerHarness 3 of 3 live",
+        scope_ids=[],
+        include_common=True,
+        mode="text",
+        top_k=5,
+    )
+    assert response.results
+    assert response.results[0].relative_path == "wiki/sandbox-modes.org"
+    for hit in response.results:
+        if hit.relative_path == "profile/report.md":
+            assert "path" not in hit.signals
+            assert "project" not in hit.signals
+
+
+def test_org_mode_titles_and_headings_compete_fairly_with_markdown(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "knowledge" / "common"
+    (source / "wiki").mkdir(parents=True)
+    (source / "concepts").mkdir(parents=True)
+    (source / "wiki" / "engine-map.org").write_text(
+        ":PROPERTIES:\n"
+        ":ID: ABC\n"
+        ":END:\n"
+        "#+title: Engine Codebase Map\n"
+        "# org comment should not become a heading\n\n"
+        "* Queue Pipeline\n"
+        "QueueCoordinator and StageWorker run typed workflow graphs in C++.\n",
+        encoding="utf-8",
+    )
+    (source / "concepts" / "engine_legacy_overview.md").write_text(
+        "# Engine Legacy Overview\n"
+        "* bullet item should not become a symbol\n"
+        "General background notes about the engine architecture.\n",
+        encoding="utf-8",
+    )
+
+    engine = HybridSearchEngine(tmp_path / "index")
+    engine.build([HybridSource(source, scope_id="common", project_terms=("common", "knowledge"))])
+
+    response = engine.search(
+        "Engine codebase map QueueCoordinator StageWorker C++",
+        scope_ids=[],
+        include_common=True,
+        mode="text",
+        top_k=5,
+    )
+    assert response.results
+    assert response.results[0].relative_path == "wiki/engine-map.org"
+    assert "symbol" in response.results[0].signals
+    assert "path" in response.results[0].signals
+
+
+def test_chunk_symbols_stay_local_and_project_terms_do_not_duplicate_path(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "project"
+    (source / "modules").mkdir(parents=True)
+    filler = " ".join(["padding"] * 45)
+    (source / "modules" / "scheduler.py").write_text(
+        f"def alpha_planner():\n    return 'alpha'\n\n# {filler}\n\ndef beta_executor():\n    return 'beta'\n",
+        encoding="utf-8",
+    )
+
+    engine = HybridSearchEngine(tmp_path / "index")
+    engine.build(
+        [HybridSource(source, scope_id="project:alpha", project_id="alpha", project_terms=("core",))],
+        chunk_tokens=30,
+        chunk_overlap=0,
+    )
+
+    symbol_hits = engine.search(
+        "beta_executor",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="symbol",
+        top_k=5,
+        max_chunks_per_doc=0,
+    )
+    assert len(symbol_hits.results) == 1
+    assert symbol_hits.results[0].chunk_index > 0
+
+    path_only = engine.search(
+        "scheduler",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="text",
+        top_k=5,
+    )
+    assert path_only.results
+    assert "path" in path_only.results[0].signals
+    assert "project" not in path_only.results[0].signals
+
+
+def test_tied_association_scores_share_rank_without_hash_lottery(tmp_path: Path) -> None:
+    source = tmp_path / "project"
+    source.mkdir()
+    for name in ("alpha_guide.md", "beta_guide.md", "gamma_guide.md"):
+        (source / name).write_text("shared topic summary", encoding="utf-8")
+
+    engine = HybridSearchEngine(tmp_path / "index")
+    engine.build([HybridSource(source, scope_id="project:alpha")])
+
+    response = engine.search(
+        "guide",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="symbol",
+        top_k=5,
+    )
+    assert len(response.results) == 3
+    path_ranks = {int(hit.signals["path"]["rank"]) for hit in response.results}
+    assert path_ranks == {1}
+
+
+def test_rrf_tie_ranks_for_secondary_chunks_are_invariant_to_doc_id_order() -> None:
+    from afs.hybrid_search import _DocumentRow, _rrf_fuse
+
+    def make_row(doc_id: str, source_path: str, chunk_index: int) -> _DocumentRow:
+        return _DocumentRow(
+            row_id=chunk_index + 1,
+            doc_id=doc_id,
+            source_path=source_path,
+            relative_path=Path(source_path).name,
+            scope_id="project:alpha",
+            project_id="alpha",
+            title="doc",
+            body="body",
+            symbols="",
+            project_terms="alpha",
+            text_preview="body",
+            chunk_index=chunk_index,
+            line_start=1,
+            line_end=1,
+            vector_row=None,
+        )
+
+    docs_first = {
+        "a1": make_row("a1", "/repo/a.md", 0),
+        "a2": make_row("a2", "/repo/a.md", 1),
+        "b1": make_row("b1", "/repo/b.md", 0),
+    }
+    hits_first = {
+        hit.doc_id: hit
+        for hit in _rrf_fuse(
+            {"text": [("a1", 10.0), ("a2", 5.0), ("b1", 5.0)]},
+            docs_first,
+            top_k=5,
+            max_chunks_per_doc=0,
+        )
+    }
+
+    docs_swapped = {
+        "a1": make_row("a1", "/repo/a.md", 0),
+        "b1": make_row("b1", "/repo/b.md", 0),
+        "z2": make_row("z2", "/repo/a.md", 1),
+    }
+    hits_swapped = {
+        hit.doc_id: hit
+        for hit in _rrf_fuse(
+            {"text": [("a1", 10.0), ("b1", 5.0), ("z2", 5.0)]},
+            docs_swapped,
+            top_k=5,
+            max_chunks_per_doc=0,
+        )
+    }
+
+    assert hits_first["a2"].signals["text"]["rank"] == 2
+    assert hits_swapped["z2"].signals["text"]["rank"] == 2
+    assert hits_first["a2"].score == pytest.approx(hits_swapped["z2"].score)
+
+
+def test_codebase_directories_and_archived_history_keep_correct_authority(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    for rel in (
+        "tools/helper.py",
+        "history/changelog.md",
+        "knowledge/graph.py",
+        "src/archive/tar.py",
+    ):
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("shared_authority_token\n", encoding="utf-8")
+
+    context = tmp_path / ".context"
+    scaffold_v2(context)
+    history_archive = context / "history" / "common" / "archive"
+    history_archive.mkdir(parents=True, exist_ok=True)
+    (history_archive / "log.md").write_text("shared_authority_token\n", encoding="utf-8")
+    (history_archive / "events.jsonl").write_text(
+        '{"note": "shared_authority_token"}\n',
+        encoding="utf-8",
+    )
+
+    engine = HybridSearchEngine(tmp_path / "index")
+    engine.build(
+        [
+            HybridSource(repo, scope_id="project:repo", project_id="repo", project_terms=("repo",)),
+            HybridSource(
+                context / "history" / "common",
+                scope_id="common",
+                project_terms=("common", "history"),
+            ),
+        ]
+    )
+
+    response = engine.search(
+        "shared_authority_token",
+        scope_ids=["project:repo"],
+        include_common=True,
+        mode="text",
+        top_k=10,
+    )
+    by_rel = {hit.relative_path: hit.authority for hit in response.results}
+    assert by_rel["tools/helper.py"] == pytest.approx(1.0)
+    assert by_rel["history/changelog.md"] == pytest.approx(1.0)
+    assert by_rel["knowledge/graph.py"] == pytest.approx(1.0)
+    assert by_rel["src/archive/tar.py"] == pytest.approx(1.0)
+    assert by_rel["archive/log.md"] == pytest.approx(0.55)
+    assert by_rel["archive/events.jsonl"] == pytest.approx(0.50)
+
+
+def test_symbol_mode_matches_partial_relative_paths_and_punctuated_headings(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "project"
+    (source / "src" / "pkg").mkdir(parents=True)
+    (source / "src" / "pkg" / "router.py").write_text(
+        "# dispatch_table:\ndef route_request():\n    return True\n",
+        encoding="utf-8",
+    )
+
+    engine = HybridSearchEngine(tmp_path / "index")
+    engine.build([HybridSource(source, scope_id="project:alpha")])
+
+    path_resp = engine.search(
+        "pkg/router.py",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="symbol",
+        top_k=5,
+    )
+    assert path_resp.results
+    assert path_resp.results[0].relative_path == "src/pkg/router.py"
+    assert "path" in path_resp.results[0].signals
+
+    heading_resp = engine.search(
+        "dispatch_table",
+        scope_ids=["project:alpha"],
+        include_common=False,
+        mode="symbol",
+        top_k=5,
+    )
+    assert heading_resp.results
+    assert "symbol" in heading_resp.results[0].signals
