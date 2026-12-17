@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import re
 import uuid
@@ -263,7 +264,7 @@ class TaskQueue:
             tasks.sort(key=lambda t: (t.priority, t.created_at))
         return tasks
 
-    def ready(self, *, include_claimed: bool = False) -> list[Task]:
+    def ready(self, *, include_claimed: bool = False) -> builtins.list[Task]:
         """Return pending tasks with zero unfinished ``blocks`` deps and no active claim."""
         all_tasks = self.list()
         done_ids = {task.id for task in all_tasks if task.status == TaskStatus.DONE}

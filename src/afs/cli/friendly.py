@@ -794,10 +794,10 @@ def handoff_scaffold_command(args: argparse.Namespace) -> int:
         lines.append("_No uncommitted git changes detected._")
     lines.extend(["", "## Open Tasks", ""])
     if open_tasks:
-        for task in open_tasks:
-            owner = f" ({task['assigned_to']})" if task["assigned_to"] else ""
+        for open_task in open_tasks:
+            owner = f" ({open_task['assigned_to']})" if open_task["assigned_to"] else ""
             lines.append(
-                f"- `{task['id']}` [{task['status']}] p{task['priority']}{owner}: {task['title']}"
+                f"- `{open_task['id']}` [{open_task['status']}] p{open_task['priority']}{owner}: {open_task['title']}"
             )
     else:
         lines.append("_No open tasks._")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 DEFAULT_MMAP_BYTES = 67_108_864
@@ -20,7 +20,7 @@ def open_sqlite(
     foreign_keys: bool = True,
     mmap_bytes: int = DEFAULT_MMAP_BYTES,
     immutable_if_no_wal: bool = False,
-    isolation_level: str | None = "",
+    isolation_level: Literal["DEFERRED", "EXCLUSIVE", "IMMEDIATE"] | None = "DEFERRED",
     row_factory: Any = sqlite3.Row,
 ) -> sqlite3.Connection:
     """Open a SQLite connection with consistent pragmas.
