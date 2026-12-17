@@ -18,7 +18,7 @@ from typing import Any
 
 from .context_layout import AFS_STATE_DIR
 from .path_safety import assert_no_linklike_components
-from .sqlite_store import open_sqlite
+from .sqlite_store import open_sqlite, set_wal_mode
 from .state_machines import CLAIM_TRANSITIONS, ClaimStatus, validate_transition
 
 SCHEMA_VERSION = 2
@@ -229,13 +229,13 @@ class ClaimStore:
                 f"this AFS understands v{SCHEMA_VERSION}"
             )
         if version == 0:
-            connection.execute("PRAGMA journal_mode=WAL").fetchone()
+            set_wal_mode(connection)
             connection.executescript(
                 f"BEGIN IMMEDIATE;{_SCHEMA}PRAGMA user_version={SCHEMA_VERSION};COMMIT;"
             )
             return True
         if version < SCHEMA_VERSION:
-            connection.execute("PRAGMA journal_mode=WAL").fetchone()
+            set_wal_mode(connection)
             connection.execute("BEGIN IMMEDIATE")
             try:
                 columns = {

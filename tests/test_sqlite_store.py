@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ import pytest
 
 from afs.message_store import SCHEMA_VERSION as MESSAGE_SCHEMA_VERSION
 from afs.message_store import MessageStore
-from afs.sqlite_store import open_sqlite
+from afs.sqlite_store import open_sqlite, set_wal_mode
 
 
 def test_open_sqlite_sets_writable_pragmas_and_wal(tmp_path: Path) -> None:
@@ -149,3 +150,52 @@ def test_message_store_reads_v2_readonly_and_upgrades_on_write(tmp_path: Path) -
         assert "idx_messages_reply_to" in indexes
         assert "idx_messages_expires_at" in indexes
         assert "idx_acks_by_norm_status" in indexes
+
+
+def _hold_exclusive_lock(db_path: Path) -> sqlite3.Connection:
+    holder = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+    holder.execute("CREATE TABLE IF NOT EXISTS t (x INTEGER)")
+    holder.execute("BEGIN EXCLUSIVE")
+    return holder
+
+
+def test_set_wal_mode_retries_until_lock_is_released(tmp_path: Path) -> None:
+    db_path = tmp_path / "state.sqlite3"
+    holder = _hold_exclusive_lock(db_path)
+    release = threading.Timer(0.2, lambda: holder.execute("COMMIT"))
+    with closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
+        conn.execute("PRAGMA busy_timeout=0")
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            conn.execute("PRAGMA journal_mode=WAL").fetchone()
+        release.start()
+        try:
+            set_wal_mode(conn, timeout_seconds=5.0)
+        finally:
+            release.join()
+            holder.close()
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_set_wal_mode_raises_on_persistent_lock_and_other_errors(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "state.sqlite3"
+    holder = _hold_exclusive_lock(db_path)
+    try:
+        with closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
+            conn.execute("PRAGMA busy_timeout=0")
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                set_wal_mode(conn, timeout_seconds=0.05)
+    finally:
+        holder.close()
+
+    calls: list[str] = []
+
+    class _Broken:
+        def execute(self, sql: str) -> None:
+            calls.append(sql)
+            raise sqlite3.OperationalError("disk I/O error")
+
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        set_wal_mode(_Broken(), timeout_seconds=5.0)  # type: ignore[arg-type]
+    assert calls == ["PRAGMA journal_mode=WAL"]
