@@ -201,18 +201,29 @@ class ContextSQLiteIndex:
         context_path: Path,
         *,
         db_path: Path | None = None,
+        read_only: bool = False,
     ) -> None:
         self._manager = manager
         self._context_path = context_path.expanduser().resolve()
+        self._read_only = bool(read_only)
         self._managed_v2_db_root: Path | None = None
-        self._db_path = db_path.expanduser().resolve() if db_path else self._default_db_path()
+        self._db_path = (
+            db_path.expanduser().resolve()
+            if db_path
+            else self._default_db_path(create_parent=not self._read_only)
+        )
         self._assert_managed_db_safe()
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._assert_managed_db_safe(require_parent=True)
         self._fts_enabled = False
         self._path_policy = IndexPathPolicy.load(self._context_path)
         self._policy_v2: bool | None = None
-        self._initialize()
+        if self._read_only:
+            if self._db_path.is_file():
+                self._assert_managed_db_safe(require_parent=True)
+                self._fts_enabled = self._probe_fts_readonly()
+        else:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._assert_managed_db_safe(require_parent=True)
+            self._initialize()
 
     @property
     def context_path(self) -> Path:
@@ -716,6 +727,8 @@ class ContextSQLiteIndex:
         selected_mounts = self._normalize_mount_types(mount_types)
         if not selected_mounts:
             return False
+        if self._read_only and not self._db_path.is_file():
+            return False
         placeholders = ", ".join("?" for _ in selected_mounts)
         params = [str(self._context_path), *[mount.value for mount in selected_mounts]]
         with self._connect() as connection:
@@ -755,7 +768,11 @@ class ContextSQLiteIndex:
             return []
 
         fs_snapshot = self._filesystem_snapshot(selected_mounts)
-        db_snapshot = self._indexed_snapshot(selected_mounts)
+        db_snapshot = (
+            {}
+            if self._read_only and not self._db_path.is_file()
+            else self._indexed_snapshot(selected_mounts)
+        )
         return [
             mount_type
             for mount_type in selected_mounts
@@ -814,15 +831,16 @@ class ContextSQLiteIndex:
         """Return a lightweight summary of the current index state."""
         by_mount: dict[str, int] = {}
         total = 0
-        with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT mount_type, COUNT(1) AS cnt FROM file_index "
-                "WHERE context_path = ? GROUP BY mount_type",
-                (str(self._context_path),),
-            ).fetchall()
-            for row in rows:
-                by_mount[row["mount_type"]] = int(row["cnt"])
-                total += int(row["cnt"])
+        if not (self._read_only and not self._db_path.is_file()):
+            with self._connect() as connection:
+                rows = connection.execute(
+                    "SELECT mount_type, COUNT(1) AS cnt FROM file_index "
+                    "WHERE context_path = ? GROUP BY mount_type",
+                    (str(self._context_path),),
+                ).fetchall()
+                for row in rows:
+                    by_mount[row["mount_type"]] = int(row["cnt"])
+                    total += int(row["cnt"])
         return IndexSummary(
             context_path=str(self._context_path),
             db_path=str(self.db_path),
@@ -841,6 +859,8 @@ class ContextSQLiteIndex:
         scoped: ResolvedScope | None = None,
     ) -> dict[str, int]:
         """Count indexed files (not directories), optionally limited to one scope."""
+        if self._read_only and not self._db_path.is_file():
+            return {}
 
         where = ["context_path = ?", "is_dir = 0"]
         params: list[Any] = [str(self._context_path)]
@@ -866,6 +886,8 @@ class ContextSQLiteIndex:
     @property
     def total_entries(self) -> int:
         """Return total indexed entries for this context path."""
+        if self._read_only and not self._db_path.is_file():
+            return 0
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT COUNT(1) AS cnt FROM file_index WHERE context_path = ?",
@@ -883,6 +905,8 @@ class ContextSQLiteIndex:
 
         selected_mounts = self._normalize_mount_types(mount_types)
         if not selected_mounts:
+            return 0
+        if self._read_only and not self._db_path.is_file():
             return 0
         where = ["context_path = ?"]
         params: list[Any] = [str(self._context_path)]
@@ -923,6 +947,8 @@ class ContextSQLiteIndex:
             return self.count_entries(mount_types=mount_types)
         selected_mounts = self._normalize_scoped_mount_types(scoped, mount_types)
         if not selected_mounts:
+            return 0
+        if self._read_only and not self._db_path.is_file():
             return 0
         placeholders = ", ".join("?" for _ in selected_mounts)
         prefix_clause, prefix_params = _relative_prefix_sql(
@@ -1038,24 +1064,25 @@ class ContextSQLiteIndex:
 
             # Build index snapshot: relative_path -> (size, mtime)
             db_entries: dict[str, tuple[int, str | None]] = {}
-            with self._connect() as connection:
-                prefix_clause, prefix_params = _relative_prefix_sql(
-                    normalized_prefixes,
-                    leading_and=True,
-                )
-                rows = connection.execute(
-                    "SELECT relative_path, size_bytes, modified_at "
-                    "FROM file_index WHERE context_path = ? AND mount_type = ?"
-                    f"{prefix_clause}",
-                    (str(self._context_path), mount_type.value, *prefix_params),
-                ).fetchall()
-                for row in rows:
-                    if not visible(row["relative_path"]):
-                        continue
-                    db_entries[row["relative_path"]] = (
-                        int(row["size_bytes"]),
-                        row["modified_at"],
+            if not (self._read_only and not self._db_path.is_file()):
+                with self._connect() as connection:
+                    prefix_clause, prefix_params = _relative_prefix_sql(
+                        normalized_prefixes,
+                        leading_and=True,
                     )
+                    rows = connection.execute(
+                        "SELECT relative_path, size_bytes, modified_at "
+                        "FROM file_index WHERE context_path = ? AND mount_type = ?"
+                        f"{prefix_clause}",
+                        (str(self._context_path), mount_type.value, *prefix_params),
+                    ).fetchall()
+                    for row in rows:
+                        if not visible(row["relative_path"]):
+                            continue
+                        db_entries[row["relative_path"]] = (
+                            int(row["size_bytes"]),
+                            row["modified_at"],
+                        )
 
             # Compare
             for rel_path, (fs_size, fs_mtime) in fs_entries.items():
@@ -1306,6 +1333,8 @@ class ContextSQLiteIndex:
     ) -> list[dict[str, Any]]:
         selected_mounts = self._normalize_mount_types(mount_types)
         if not selected_mounts:
+            return []
+        if self._read_only and not self._db_path.is_file():
             return []
 
         normalized_prefix = _normalize_relative_prefix(relative_prefix)
@@ -1871,6 +1900,8 @@ class ContextSQLiteIndex:
         *,
         relative_prefixes: Sequence[str] | None = None,
     ) -> dict[str, MountSnapshot]:
+        if self._read_only and not self._db_path.is_file():
+            return {}
         placeholders = ", ".join("?" for _ in mount_types)
         params = [str(self._context_path), *[mount.value for mount in mount_types]]
         prefix_clause = ""
@@ -1946,7 +1977,7 @@ class ContextSQLiteIndex:
         if scoped.layout_version != detect_layout_version(self._context_path):
             raise ValueError("index scope layout does not match context root")
 
-    def _default_db_path(self) -> Path:
+    def _default_db_path(self, *, create_parent: bool = True) -> Path:
         configured_name = DEFAULT_DB_FILENAME
         try:
             raw_name = self._manager.config.context_index.db_filename
@@ -1963,12 +1994,14 @@ class ContextSQLiteIndex:
             return configured_path.resolve()
 
         global_root = self._manager.resolve_mount_root(self._context_path, MountType.GLOBAL)
-        global_root.mkdir(parents=True, exist_ok=True)
+        if create_parent:
+            global_root.mkdir(parents=True, exist_ok=True)
         if layout_version == LAYOUT_VERSION:
             self._managed_v2_db_root = global_root
+            boundary = global_root if global_root.exists() else self._context_path
             return assert_no_linklike_components(
                 global_root / configured_path,
-                boundary=global_root,
+                boundary=boundary,
             )
         return (global_root / configured_path).resolve()
 
@@ -1991,11 +2024,20 @@ class ContextSQLiteIndex:
         ):
             assert_no_linklike_components(candidate, boundary=self._context_path)
 
+    def _probe_fts_readonly(self) -> bool:
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_index_fts'"
+                ).fetchone()
+                return row is not None
+        except sqlite3.Error:
+            return False
+
     def _initialize(self) -> None:
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=NORMAL")
-            connection.execute("PRAGMA wal_autocheckpoint=1")
+            connection.execute("PRAGMA wal_autocheckpoint=1000")
             self._migrate_implicit_rowid(connection)
             connection.execute(_CREATE_FILE_INDEX_SQL)
             connection.execute(
@@ -2294,9 +2336,37 @@ class ContextSQLiteIndex:
 
     def _open_connection(self, *, install_timeout: bool = False) -> sqlite3.Connection:
         self._assert_managed_db_safe(require_parent=True)
-        connection = sqlite3.connect(self._db_path, timeout=5.0)
+        if self._read_only:
+            base_uri = self._db_path.resolve().as_uri()
+            has_wal_sidecar = (
+                Path(f"{self._db_path}-wal").exists()
+                or Path(f"{self._db_path}-shm").exists()
+            )
+            if not has_wal_sidecar:
+                try:
+                    connection = sqlite3.connect(
+                        f"{base_uri}?mode=ro&immutable=1",
+                        uri=True,
+                        timeout=5.0,
+                    )
+                except sqlite3.DatabaseError:
+                    connection = sqlite3.connect(
+                        f"{base_uri}?mode=ro",
+                        uri=True,
+                        timeout=5.0,
+                    )
+            else:
+                connection = sqlite3.connect(
+                    f"{base_uri}?mode=ro",
+                    uri=True,
+                    timeout=5.0,
+                )
+        else:
+            connection = sqlite3.connect(self._db_path, timeout=5.0)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout=5000")
+        if not self._read_only:
+            connection.execute("PRAGMA synchronous=NORMAL")
         if install_timeout:
             self._install_query_timeout(connection)
         return connection

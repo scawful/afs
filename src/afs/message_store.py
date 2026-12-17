@@ -125,10 +125,62 @@ class MessageStore:
         self.root = root
         self.path = root / DB_FILENAME
 
+    def _connect_readonly(self) -> sqlite3.Connection | None:
+        if not self.path.exists() and not self.path.is_symlink():
+            return None
+        assert_no_linklike_components(self.root, allow_missing=False)
+        assert_no_linklike_components(self.path, boundary=self.root, allow_missing=False)
+        try:
+            base_uri = self.path.resolve().as_uri()
+            has_wal_sidecar = (
+                Path(f"{self.path}-wal").exists() or Path(f"{self.path}-shm").exists()
+            )
+            if not has_wal_sidecar:
+                try:
+                    connection = sqlite3.connect(
+                        f"{base_uri}?mode=ro&immutable=1",
+                        uri=True,
+                        timeout=5.0,
+                        isolation_level=None,
+                    )
+                except sqlite3.DatabaseError:
+                    connection = sqlite3.connect(
+                        f"{base_uri}?mode=ro",
+                        uri=True,
+                        timeout=5.0,
+                        isolation_level=None,
+                    )
+            else:
+                connection = sqlite3.connect(
+                    f"{base_uri}?mode=ro",
+                    uri=True,
+                    timeout=5.0,
+                    isolation_level=None,
+                )
+        except sqlite3.Error as exc:
+            raise MessageStoreError(f"message store cannot be opened at {self.path}: {exc}") from exc
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA busy_timeout=5000")
+            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise MessageStoreError(
+                    f"message store at {self.path} has schema v{version}; "
+                    f"this AFS understands v{SCHEMA_VERSION}"
+                )
+            if version < SCHEMA_VERSION:
+                connection.close()
+                return None
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
     def _connect(self) -> sqlite3.Connection:
+        existed = self.path.exists() or self.path.is_symlink()
         self.root.mkdir(parents=True, exist_ok=True)
         assert_no_linklike_components(self.root, allow_missing=False)
-        if self.path.exists() or self.path.is_symlink():
+        if existed:
             assert_no_linklike_components(self.path, boundary=self.root, allow_missing=False)
         try:
             connection = sqlite3.connect(str(self.path), timeout=5.0, isolation_level=None)
@@ -137,17 +189,19 @@ class MessageStore:
         connection.row_factory = sqlite3.Row
         try:
             connection.execute("PRAGMA busy_timeout=5000")
-            self._ensure_schema(connection)
-            try:
-                self.path.chmod(0o600)
-            except OSError:
-                pass
+            connection.execute("PRAGMA synchronous=NORMAL")
+            initialized = self._ensure_schema(connection)
+            if not existed or initialized:
+                try:
+                    self.path.chmod(0o600)
+                except OSError:
+                    pass
         except Exception:
             connection.close()
             raise
         return connection
 
-    def _ensure_schema(self, connection: sqlite3.Connection) -> None:
+    def _ensure_schema(self, connection: sqlite3.Connection) -> bool:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
         if version > SCHEMA_VERSION:
             raise MessageStoreError(
@@ -155,13 +209,49 @@ class MessageStore:
                 f"this AFS understands v{SCHEMA_VERSION}"
             )
         if version < SCHEMA_VERSION:
+            mark_clean = version == 0 and not self.has_legacy_files()
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(
                 f"BEGIN IMMEDIATE;{_SCHEMA}PRAGMA user_version={SCHEMA_VERSION};COMMIT;"
             )
-        connection.execute("PRAGMA journal_mode=WAL")
+            if mark_clean:
+                _set_meta(connection, "legacy_import", "1")
+                _set_meta(connection, "mailbox_sidecars_import", "1")
+            return True
+        return False
+
+    def has_legacy_files(self) -> bool:
+        """Return True when legacy JSON queue or sidecar entries exist."""
+        if not self.root.exists():
+            return False
+        for sidecar in (".acks", ".subscriptions", ".sessions"):
+            candidate = self.root / sidecar
+            if candidate.exists() or candidate.is_symlink():
+                return True
+        for child in self.root.iterdir():
+            name = child.name
+            if name.startswith(".") or name == DB_FILENAME:
+                continue
+            if name.endswith(("-wal", "-shm", "-journal")):
+                continue
+            if child.is_symlink() or child.is_dir():
+                return True
+        return False
 
     def ensure_imported(self) -> None:
         """Import legacy JSON once. Link-like queue entries are refused."""
+        if not self.path.exists() and not self.path.is_symlink():
+            if not self.has_legacy_files():
+                return
+        else:
+            readonly = self._connect_readonly()
+            if readonly is not None:
+                with closing(readonly) as connection:
+                    if (
+                        _meta(connection, "legacy_import") == "1"
+                        and _meta(connection, "mailbox_sidecars_import") == "1"
+                    ):
+                        return
         with closing(self._connect()) as connection:
             self._import_legacy(connection)
 
@@ -202,7 +292,10 @@ class MessageStore:
                 raise
 
     def get(self, message_id: str) -> dict[str, Any] | None:
-        with closing(self._connect()) as connection:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return None
+        with closing(readonly) as connection:
             row = connection.execute(
                 "SELECT * FROM messages WHERE id = ?",
                 (message_id,),
@@ -234,6 +327,49 @@ class MessageStore:
 
     def query(
         self,
+        *,
+        from_agent: str | None = None,
+        msg_type: str | None = None,
+        topic: str | None = None,
+        since_iso: str | None = None,
+        now_iso: str | None = None,
+        scope_ids: set[str] | None = None,
+        include_unscoped: bool = True,
+        require_scope: bool = False,
+        recipient_norm: str | None = None,
+        recipient_family: str | None = None,
+        exclude_from_norm: str | None = None,
+        include_broadcasts: bool = True,
+        exclude_done_for: str | None = None,
+        limit: int = 0,
+    ) -> list[dict[str, Any]]:
+        if scope_ids is not None and not scope_ids and not include_unscoped:
+            return []
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return []
+        with closing(readonly) as connection:
+            return self._query_on(
+                connection,
+                from_agent=from_agent,
+                msg_type=msg_type,
+                topic=topic,
+                since_iso=since_iso,
+                now_iso=now_iso,
+                scope_ids=scope_ids,
+                include_unscoped=include_unscoped,
+                require_scope=require_scope,
+                recipient_norm=recipient_norm,
+                recipient_family=recipient_family,
+                exclude_from_norm=exclude_from_norm,
+                include_broadcasts=include_broadcasts,
+                exclude_done_for=exclude_done_for,
+                limit=limit,
+            )
+
+    def _query_on(
+        self,
+        connection: sqlite3.Connection,
         *,
         from_agent: str | None = None,
         msg_type: str | None = None,
@@ -327,12 +463,14 @@ class MessageStore:
             params.append(limit)
         else:
             sql = f"SELECT * FROM messages WHERE {where} ORDER BY timestamp ASC, id ASC"
-        with closing(self._connect()) as connection:
-            rows = connection.execute(sql, params).fetchall()
+        rows = connection.execute(sql, params).fetchall()
         return [_row_to_dict(row) for row in rows]
 
     def acks(self, message_id: str) -> list[dict[str, str]]:
-        with closing(self._connect()) as connection:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return []
+        with closing(readonly) as connection:
             rows = connection.execute(
                 """
                 SELECT by_norm, status, note, at
@@ -353,15 +491,28 @@ class MessageStore:
     def states_for(self, message_ids: list[str], recipient_norm: str) -> dict[str, str]:
         if not message_ids:
             return {}
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return {}
+        with closing(readonly) as connection:
+            return self._states_for_on(connection, message_ids, recipient_norm)
+
+    def _states_for_on(
+        self,
+        connection: sqlite3.Connection,
+        message_ids: list[str],
+        recipient_norm: str,
+    ) -> dict[str, str]:
+        if not message_ids:
+            return {}
         marks = ", ".join("?" for _ in message_ids)
-        with closing(self._connect()) as connection:
-            rows = connection.execute(
-                f"""
-                SELECT message_id, status FROM message_acks
-                WHERE by_norm = ? AND message_id IN ({marks})
-                """,
-                (recipient_norm, *message_ids),
-            ).fetchall()
+        rows = connection.execute(
+            f"""
+            SELECT message_id, status FROM message_acks
+            WHERE by_norm = ? AND message_id IN ({marks})
+            """,
+            (recipient_norm, *message_ids),
+        ).fetchall()
         states: dict[str, str] = {}
         for row in rows:
             current = states.get(row["message_id"], "unread")
@@ -372,7 +523,10 @@ class MessageStore:
         return states
 
     def ack_state(self, message_id: str, recipient_norm: str) -> str:
-        with closing(self._connect()) as connection:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return "unread"
+        with closing(readonly) as connection:
             rows = connection.execute(
                 """
                 SELECT status FROM message_acks
@@ -438,7 +592,20 @@ class MessageStore:
             current.timestamp() - (max_age_hours * 3600),
             tz=timezone.utc,
         ).isoformat()
-        with closing(self._connect()) as connection:
+        if dry_run:
+            conn_obj = self._connect_readonly()
+            if conn_obj is None:
+                return {
+                    "removed_count": 0,
+                    "remaining_count": 0,
+                    "expired_count": 0,
+                    "aged_out_count": 0,
+                    "oldest_remaining": None,
+                    "per_agent": {},
+                }
+        else:
+            conn_obj = self._connect()
+        with closing(conn_obj) as connection:
             rows = connection.execute("SELECT * FROM messages").fetchall()
             removed_count = 0
             remaining_count = 0
@@ -531,7 +698,10 @@ class MessageStore:
         }
 
     def get_subscription(self, agent_name: str) -> dict[str, Any] | None:
-        with closing(self._connect()) as connection:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return None
+        with closing(readonly) as connection:
             row = connection.execute(
                 "SELECT * FROM subscriptions WHERE agent_name = ?",
                 (agent_name,),
@@ -580,7 +750,10 @@ class MessageStore:
         return self.get_session(host, session_id) or dict(record)
 
     def get_session(self, host: str, session_id: str) -> dict[str, Any] | None:
-        with closing(self._connect()) as connection:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return None
+        with closing(readonly) as connection:
             row = connection.execute(
                 "SELECT * FROM sessions WHERE host = ? AND session_id = ?",
                 (host, session_id),
@@ -588,7 +761,10 @@ class MessageStore:
         return _session_row(row) if row is not None else None
 
     def list_sessions(self, host: str, *, scope_id: str | None = None) -> list[dict[str, Any]]:
-        with closing(self._connect()) as connection:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return []
+        with closing(readonly) as connection:
             if scope_id is None:
                 rows = connection.execute(
                     """
@@ -637,7 +813,10 @@ class MessageStore:
             return len(stale)
 
     def delivered_ids(self, host: str, session_id: str) -> set[str]:
-        with closing(self._connect()) as connection:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return set()
+        with closing(readonly) as connection:
             rows = connection.execute(
                 """
                 SELECT message_id FROM delivery_claims
@@ -647,38 +826,81 @@ class MessageStore:
             ).fetchall()
         return {str(row["message_id"]) for row in rows}
 
+    def poll_hook_inbox(
+        self,
+        host: str,
+        session_id: str,
+        *,
+        recipient_norm: str,
+        recipient_family: str,
+        scope_ids: set[str] | None = None,
+        include_unscoped: bool = True,
+        require_scope: bool = False,
+    ) -> tuple[bool, dict[str, Any] | None, set[str], list[dict[str, Any]], dict[str, str]]:
+        """Read session, delivery claims, and inbox rows in one read-only open.
+
+        Returns ``(ready, session, delivered_ids, rows, states)``. When
+        ``ready`` is False, callers must run ``ensure_imported()`` first.
+        """
+        readonly = self._connect_readonly()
+        if readonly is None:
+            if self.path.exists() or self.path.is_symlink() or self.has_legacy_files():
+                return False, None, set(), [], {}
+            return True, None, set(), [], {}
+        with closing(readonly) as connection:
+            if (
+                _meta(connection, "legacy_import") != "1"
+                or _meta(connection, "mailbox_sidecars_import") != "1"
+            ):
+                return False, None, set(), [], {}
+            session_row = connection.execute(
+                "SELECT * FROM sessions WHERE host = ? AND session_id = ?",
+                (host, session_id),
+            ).fetchone()
+            if session_row is None:
+                return True, None, set(), [], {}
+            record = _session_row(session_row)
+            since_iso = str(record.get("registered_at") or "") or None
+            claim_rows = connection.execute(
+                "SELECT message_id FROM delivery_claims WHERE host = ? AND session_id = ?",
+                (host, session_id),
+            ).fetchall()
+            delivered = {str(row["message_id"]) for row in claim_rows}
+            rows = self._query_on(
+                connection,
+                since_iso=since_iso,
+                scope_ids=scope_ids,
+                include_unscoped=include_unscoped,
+                require_scope=require_scope,
+                recipient_norm=recipient_norm,
+                recipient_family=recipient_family,
+                include_broadcasts=True,
+                exclude_from_norm=recipient_norm,
+                exclude_done_for=recipient_norm,
+                limit=0,
+            )
+            states = self._states_for_on(
+                connection, [str(row["id"]) for row in rows], recipient_norm
+            )
+            return True, record, delivered, rows, states
+
     def claim_delivery(self, host: str, session_id: str, message_id: str, *, claimed_at: str) -> bool:
         with closing(self._connect()) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                existing = connection.execute(
-                    """
-                    SELECT 1 FROM delivery_claims
-                    WHERE host = ? AND session_id = ? AND message_id = ?
-                    """,
-                    (host, session_id, message_id),
-                ).fetchone()
-                if existing is not None:
-                    connection.execute("ROLLBACK")
-                    return False
-                connection.execute(
-                    """
-                    INSERT INTO delivery_claims (host, session_id, message_id, claimed_at)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (host, session_id, message_id, claimed_at),
-                )
-                connection.execute("COMMIT")
-            except Exception:
-                connection.execute("ROLLBACK")
-                raise
-            return True
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO delivery_claims (host, session_id, message_id, claimed_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (host, session_id, message_id, claimed_at),
+            )
+            return int(cursor.rowcount or 0) > 0
 
     def iter_inventory(self) -> list[dict[str, Any]]:
         """Lightweight rows for watchers that used to stat JSON files."""
-        if not self.path.exists():
+        readonly = self._connect_readonly()
+        if readonly is None:
             return []
-        with closing(self._connect()) as connection:
+        with closing(readonly) as connection:
             rows = connection.execute(
                 """
                 SELECT id, from_agent, timestamp, revision,
