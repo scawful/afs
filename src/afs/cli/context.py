@@ -1035,6 +1035,32 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     context_parser = subparsers.add_parser("context", help="Manage project contexts.")
     context_sub = context_parser.add_subparsers(dest="context_command")
 
+    def packet_command(args: argparse.Namespace) -> int:
+        from ..source_pack import packet_command as run_packet
+
+        return run_packet(args)
+
+    packet = context_sub.add_parser("packet", help="Assemble local source and reference excerpts.")
+    packet.add_argument("task", help="Question or task description.")
+    packet.add_argument("--path", default=".", help="Project root.")
+    packet.add_argument("--config", help="AFS configuration path.")
+    packet.add_argument("--source", action="append", help="Code path in place of the project profile. Repeatable.")
+    packet.add_argument(
+        "--focus", action="append", help="Add a focused search to the same packet (up to three)."
+    )
+    route = packet.add_mutually_exclusive_group()
+    route.add_argument("--local-qwen", action="store_true", help="Rerank source matches with the local Mac Qwen worker.")
+    route.add_argument("--auto", action="store_true", help="Try local Qwen reranking only on weak multi-file matches.")
+    packet.add_argument("--incremental", action="store_true", help="Reuse a private local text index for this checkout.")
+    packet.add_argument("--chars", type=int, default=3600, help="Maximum length of the rendered packet.")
+    packet.add_argument("--limit", type=int, default=5)
+    packet.add_argument("--requirements", action="store_true",
+                        help="Search question parts independently and report missing terms.")
+    packet.add_argument("--grounded", action="store_true",
+                        help="Select cited evidence lines with local Ollama gemma3:4b.")
+    packet.add_argument("--json", action="store_true")
+    packet.set_defaults(func=packet_command, _skip_cli_history=True)
+
     # Common context arguments
     def add_context_args(parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--config", help="Config path.")

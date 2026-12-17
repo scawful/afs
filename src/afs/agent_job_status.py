@@ -104,8 +104,8 @@ def build_agent_job_status(
     stale_running = [
         job
         for job in running
-        if _age_seconds(job.updated_at or job.created_at, now) is not None
-        and _age_seconds(job.updated_at or job.created_at, now) >= stale_after_seconds
+        if (age := _age_seconds(job.updated_at or job.created_at, now)) is not None
+        and age >= stale_after_seconds
     ]
     recent_failed_runs = [
         run for run in recent_runs if run.status in {"failed", "abandoned"}
@@ -318,7 +318,7 @@ def _age_seconds(value: str, now: datetime) -> float | None:
 def _parse_iso(value: str) -> datetime | None:
     if not value:
         return None
-    normalized = value.replace("Z", "+00:00")
+    normalized = value.strip().replace("Z", "+00:00")
     try:
         parsed = datetime.fromisoformat(normalized)
     except ValueError:

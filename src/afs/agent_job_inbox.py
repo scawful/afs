@@ -40,8 +40,8 @@ def build_agent_job_inbox(
         [
             job
             for job in running
-            if _age_seconds(job.updated_at or job.created_at, now) is not None
-            and _age_seconds(job.updated_at or job.created_at, now) >= stale_after_seconds
+            if (age := _age_seconds(job.updated_at or job.created_at, now)) is not None
+            and age >= stale_after_seconds
         ]
     )
     blocked_destructive = _sort_attention(
@@ -446,7 +446,7 @@ def _parse_iso(value: str) -> datetime | None:
     if not value:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
         return None
     if parsed.tzinfo is None:

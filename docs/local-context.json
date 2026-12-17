@@ -1,0 +1,12 @@
+{
+  "source": [
+    "src/afs"
+  ],
+  "references": [
+    "docs/AGENT_CONTRACTS.md",
+    "docs/CONTEXT_SOURCES.md",
+    "docs/AGENT_INTEGRATION_UPGRADE.md",
+    "docs/MCP_SERVER.md",
+    "docs/QWEN_RETRIEVAL.md"
+  ]
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import re
@@ -100,6 +101,7 @@ class AgentRunStore:
         scratchpad_root = resolve_mount_root(self._context_path, MountType.SCRATCHPAD)
         is_v2 = detect_layout_version(self._context_path) == LAYOUT_VERSION
         self._root_boundary = self._context_path if is_v2 else None
+        self._read_roots: tuple[Path, ...]
         if is_v2:
             self._root = scratchpad_root / "common" / "agent_runs"
             self._read_roots = (self._root, scratchpad_root / "agent_runs")
@@ -189,7 +191,7 @@ class AgentRunStore:
                 ):
                     raise ValueError("agent run record changed while it was opened")
                 data = json.load(handle)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             return True, None
         if not isinstance(data, dict):
             return True, None
@@ -320,9 +322,9 @@ class AgentRunStore:
         *,
         status: str = "done",
         summary: str = "",
-        files_changed: list[str] | None = None,
-        commands: list[str] | None = None,
-        verification: list[dict[str, Any]] | None = None,
+        files_changed: builtins.list[str] | None = None,
+        commands: builtins.list[str] | None = None,
+        verification: builtins.list[dict[str, Any]] | None = None,
         handoff_path: str = "",
     ) -> AgentRun:
         if status not in {"done", "failed", "abandoned"}:

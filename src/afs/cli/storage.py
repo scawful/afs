@@ -350,6 +350,8 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
         help="Audit storage/model retention and apply narrow, human-confirmed cleanup plans.",
     )
     commands = parser.add_subparsers(dest="storage_command")
+    from ..storage_catalog import register as register_catalog
+    register_catalog(commands)
 
     audit = commands.add_parser(
         "audit",
