@@ -60,6 +60,19 @@ def _enable_optional_feature_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AFS_ENABLE_EMBEDDINGS", "1")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_extension_discovery_and_registries(monkeypatch: pytest.MonkeyPatch):
+    """Keep ambient repo/home extension dirs and global registries out of unit tests."""
+    import afs.extensions as extensions_module
+
+    monkeypatch.setattr(extensions_module, "_default_extension_dirs", lambda: [])
+    monkeypatch.delenv("AFS_EXTENSION_DIRS", raising=False)
+    monkeypatch.delenv("AFS_EXTENSION_REPO_ROOTS", raising=False)
+    monkeypatch.delenv("AFS_ENABLED_EXTENSIONS", raising=False)
+    yield
+    extensions_module.clear_extension_import_roots()
+
+
 @pytest.fixture
 def temp_dir() -> Path:
     """Create a temporary directory for test outputs."""

@@ -43,6 +43,7 @@ class ResolvedProfile:
     policies: list[str] = field(default_factory=list)
     extension_hooks: dict[str, list[str]] = field(default_factory=dict)
     mcp_tools: list[str] = field(default_factory=list)
+    mcp_server_modules: list[str] = field(default_factory=list)
     cli_modules: list[str] = field(default_factory=list)
     agent_configs: list[AgentConfig] = field(default_factory=list)
 
@@ -211,7 +212,10 @@ def resolve_active_profile(
     """Resolve active profile with inheritance, env overrides, and extensions."""
     profiles = config.profiles.profiles
 
-    active = profile_name or os.environ.get("AFS_PROFILE") or config.profiles.active_profile
+    requested_profile = (
+        profile_name or os.environ.get("AFS_PROFILE") or config.profiles.active_profile
+    )
+    active = requested_profile
     if active not in profiles and "default" in profiles:
         active = "default"
 
@@ -226,7 +230,11 @@ def resolve_active_profile(
     extension_manifests = load_extensions(
         config=config,
         requested=enabled_extensions,
-        allow_auto_discover=False,
+        # work-lite stays fail-closed even if the config still enables discovery.
+        allow_auto_discover=(
+            config.extensions.auto_discover
+            and WORK_LITE_PROFILE_NAME not in {requested_profile, active}
+        ),
     )
 
     extension_knowledge: list[Path] = []
@@ -236,6 +244,7 @@ def resolve_active_profile(
     extension_hooks: dict[str, list[str]] = {}
     extension_cli_modules: list[str] = []
     extension_mcp_tools: list[str] = []
+    extension_mcp_server_modules: list[str] = []
 
     for manifest in extension_manifests.values():
         extension_knowledge.extend(manifest.knowledge_mounts)
@@ -245,6 +254,9 @@ def resolve_active_profile(
         extension_cli_modules.extend(manifest.cli_modules)
         if manifest.mcp_tools_module:
             extension_mcp_tools.append(manifest.mcp_tools_module)
+        if manifest.mcp_server_module:
+            extension_mcp_tools.append(manifest.mcp_server_module)
+            extension_mcp_server_modules.append(manifest.mcp_server_module)
         for event, commands in manifest.hooks.items():
             extension_hooks.setdefault(event, [])
             extension_hooks[event].extend(commands)
@@ -284,6 +296,7 @@ def resolve_active_profile(
             resolved_profile.mcp_tools,
             extension_mcp_tools,
         ),
+        mcp_server_modules=_merge_unique_str(extension_mcp_server_modules),
         cli_modules=_merge_unique_str(
             resolved_profile.cli_modules,
             extension_cli_modules,
@@ -470,6 +483,8 @@ def merge_extension_hooks(
         configured = hooks.task_completed
     elif event == "task_failed":
         configured = hooks.task_failed
+    elif event == "verification_recorded":
+        configured = hooks.verification_recorded
 
     extension_commands = profile.extension_hooks.get(event, [])
     return _merge_unique_str(configured, extension_commands)

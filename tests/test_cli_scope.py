@@ -293,3 +293,64 @@ def test_companion_repo_cli_module_uses_src_layout(
     commands = _command_choices(parser)
 
     assert "google-demo" in commands
+
+
+def test_extension_cli_module_accepts_register_cli_and_persists_lazy_imports(
+    monkeypatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    from afs.cli import main as cli_main
+
+    ext_root = tmp_path / "extensions" / "lazy_ext"
+    pkg = ext_root / "src" / "lazy_ext"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "lazy_helper.py").write_text("VALUE = 'lazy-ok'\n", encoding="utf-8")
+    (pkg / "cli.py").write_text(
+        "def _run(_args):\n"
+        "    import lazy_ext.lazy_helper as helper\n"
+        "    print(helper.VALUE)\n"
+        "    return 0\n\n"
+        "def register_cli(subparsers):\n"
+        "    parser = subparsers.add_parser('lazy-hello', help='lazy hello')\n"
+        "    parser.set_defaults(func=_run)\n",
+        encoding="utf-8",
+    )
+    (ext_root / "extension.toml").write_text(
+        'name = "lazy_ext"\ncli_modules = ["lazy_ext.cli"]\n',
+        encoding="utf-8",
+    )
+
+    config_path = tmp_path / "afs.toml"
+    config_path.write_text(
+        f'[extensions]\nauto_discover = true\nextension_dirs = ["{(tmp_path / "extensions").as_posix()}"]\n'
+        '[plugins]\nauto_discover = false\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AFS_CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("AFS_NO_CLI_HISTORY", "1")
+
+    assert cli_main(["lazy-hello"]) == 0
+    assert capsys.readouterr().out.strip() == "lazy-ok"
+
+
+def test_example_hello_world_extension_registers_cli_via_register_cli(
+    monkeypatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    from afs.cli import main as cli_main
+
+    example_dir = Path(__file__).resolve().parents[1] / "examples" / "extension_hello_world"
+    config_path = tmp_path / "afs.toml"
+    config_path.write_text(
+        f'[extensions]\nauto_discover = true\nextension_dirs = ["{example_dir.as_posix()}"]\n'
+        '[plugins]\nauto_discover = false\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AFS_CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("AFS_NO_CLI_HISTORY", "1")
+
+    assert cli_main(["hello-extension"]) == 0
+    assert "hello" in capsys.readouterr().out.lower()

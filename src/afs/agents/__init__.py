@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union
 
+from ..extensions import register_extension_import_roots
 from ..plugins import load_enabled_extensions
 
 if TYPE_CHECKING:
@@ -156,6 +157,7 @@ def _load_extension_agents(config: ExtensionConfig = None) -> dict[str, AgentSpe
             try:
                 with _multi_extension_import_path(extension.import_roots):
                     module = importlib.import_module(module_name)
+                register_extension_import_roots(extension.import_roots)
             except Exception as exc:
                 logger.warning("Failed to import agent module %s: %s", module_name, exc)
                 continue
