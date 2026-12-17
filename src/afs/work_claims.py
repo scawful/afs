@@ -16,8 +16,11 @@ from typing import Any, Literal
 
 from .context_layout import AFS_STATE_DIR
 from .path_safety import assert_no_linklike_components
+from .sqlite_store import open_sqlite
+from .state_machines import WORK_CLAIM_TRANSITIONS, WorkClaimStatus, validate_transition
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+_MIN_READABLE_SCHEMA_VERSION = 1
 DB_FILENAME = "work_claims.sqlite3"
 DEFAULT_LEASE_SECONDS = 3600
 WorkKind = Literal["agent_job", "task"]
@@ -30,6 +33,7 @@ CREATE TABLE IF NOT EXISTS work_claims (
     claimant TEXT NOT NULL DEFAULT '',
     lease_until TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open',
+    fencing_token INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (kind, work_id)
@@ -40,11 +44,14 @@ CREATE INDEX IF NOT EXISTS idx_work_claims_status
 
 
 class WorkClaimConflict(RuntimeError):
-    def __init__(self, existing: dict[str, Any]) -> None:
+    def __init__(self, existing: dict[str, Any], message: str | None = None) -> None:
         self.existing = existing
         super().__init__(
-            f"work already claimed by {existing.get('claimant')} "
-            f"until {existing.get('lease_until')}"
+            message
+            or (
+                f"work already claimed by {existing.get('claimant')} "
+                f"until {existing.get('lease_until')}"
+            )
         )
 
 
@@ -55,6 +62,7 @@ class WorkClaim:
     claimant: str = ""
     lease_until: str = ""
     status: str = "open"
+    fencing_token: int = 0
     created_at: str = ""
     updated_at: str = ""
 
@@ -65,6 +73,7 @@ class WorkClaim:
             "claimant": self.claimant,
             "lease_until": self.lease_until,
             "status": self.status,
+            "fencing_token": self.fencing_token,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -78,6 +87,7 @@ class WorkClaim:
             claimant=str(data.get("claimant") or ""),
             lease_until=str(data.get("lease_until") or ""),
             status=str(data.get("status") or "open"),
+            fencing_token=int(data.get("fencing_token") or 0),
             created_at=str(data.get("created_at") or ""),
             updated_at=str(data.get("updated_at") or ""),
         )
@@ -108,42 +118,21 @@ class WorkClaimStore:
         assert_no_linklike_components(self.path)
         if not self.path.exists():
             return None
-        base_uri = self.path.resolve().as_uri()
-        has_wal_sidecar = (
-            Path(f"{self.path}-wal").exists() or Path(f"{self.path}-shm").exists()
+        connection = open_sqlite(
+            self.path,
+            read_only=True,
+            busy_timeout_ms=5000,
+            immutable_if_no_wal=True,
+            isolation_level=None,
         )
-        if not has_wal_sidecar:
-            try:
-                connection = sqlite3.connect(
-                    f"{base_uri}?mode=ro&immutable=1",
-                    uri=True,
-                    timeout=5.0,
-                    isolation_level=None,
-                )
-            except sqlite3.DatabaseError:
-                connection = sqlite3.connect(
-                    f"{base_uri}?mode=ro",
-                    uri=True,
-                    timeout=5.0,
-                    isolation_level=None,
-                )
-        else:
-            connection = sqlite3.connect(
-                f"{base_uri}?mode=ro",
-                uri=True,
-                timeout=5.0,
-                isolation_level=None,
-            )
-        connection.row_factory = sqlite3.Row
         try:
-            connection.execute("PRAGMA busy_timeout=5000")
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             if version > SCHEMA_VERSION:
                 raise RuntimeError(
                     f"work claims store at {self.path} has schema v{version}; "
                     f"this AFS understands v{SCHEMA_VERSION}"
                 )
-            if version < SCHEMA_VERSION:
+            if version < _MIN_READABLE_SCHEMA_VERSION:
                 connection.close()
                 return None
         except Exception:
@@ -159,10 +148,12 @@ class WorkClaimStore:
             assert_no_linklike_components(
                 self.path, boundary=self.state_dir, allow_missing=False
             )
-        connection = sqlite3.connect(str(self.path), timeout=5.0, isolation_level=None)
-        connection.row_factory = sqlite3.Row
+        connection = open_sqlite(
+            self.path,
+            busy_timeout_ms=5000,
+            isolation_level=None,
+        )
         try:
-            connection.execute("PRAGMA busy_timeout=5000")
             initialized = self._ensure_schema(connection)
             if not existed or initialized:
                 try:
@@ -181,10 +172,32 @@ class WorkClaimStore:
                 f"work claims store at {self.path} has schema v{version}; "
                 f"this AFS understands v{SCHEMA_VERSION}"
             )
-        if version < SCHEMA_VERSION:
+        if version == 0:
+            connection.execute("PRAGMA journal_mode=WAL").fetchone()
             connection.executescript(
                 f"BEGIN IMMEDIATE;{_SCHEMA}PRAGMA user_version={SCHEMA_VERSION};COMMIT;"
             )
+            return True
+        if version < SCHEMA_VERSION:
+            connection.execute("PRAGMA journal_mode=WAL").fetchone()
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {
+                    str(row[1])
+                    for row in connection.execute(
+                        "PRAGMA table_info(work_claims)"
+                    ).fetchall()
+                }
+                if "fencing_token" not in columns:
+                    connection.execute(
+                        "ALTER TABLE work_claims "
+                        "ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0"
+                    )
+                connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                connection.execute("COMMIT")
+            finally:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
             return True
         return False
 
@@ -245,14 +258,24 @@ class WorkClaimStore:
                     ):
                         raise WorkClaimConflict(existing.to_dict())
                 stamp = _iso(now)
+                next_token = (
+                    int(
+                        connection.execute(
+                            "SELECT COALESCE(MAX(fencing_token), 0) FROM work_claims"
+                        ).fetchone()[0]
+                    )
+                    + 1
+                )
                 connection.execute(
                     "INSERT INTO work_claims ("
-                    "kind, work_id, claimant, lease_until, status, created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, 'claimed', ?, ?) "
+                    "kind, work_id, claimant, lease_until, status, fencing_token, "
+                    "created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, 'claimed', ?, ?, ?) "
                     "ON CONFLICT(kind, work_id) DO UPDATE SET "
                     "claimant=excluded.claimant, lease_until=excluded.lease_until, "
-                    "status='claimed', updated_at=excluded.updated_at",
-                    (work_kind, wid, agent_name, lease_until, stamp, stamp),
+                    "status='claimed', fencing_token=excluded.fencing_token, "
+                    "updated_at=excluded.updated_at",
+                    (work_kind, wid, agent_name, lease_until, next_token, stamp, stamp),
                 )
                 refreshed = connection.execute(
                     "SELECT * FROM work_claims WHERE kind=? AND work_id=?",
@@ -271,10 +294,77 @@ class WorkClaimStore:
         *,
         agent: str,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
+        fencing_token: int | None = None,
     ) -> WorkClaim:
-        return self.claim_work(agent, kind, work_id, lease_seconds=lease_seconds)
+        agent_name = str(agent).strip()
+        if not agent_name:
+            raise ValueError("agent is required")
+        work_kind = _validate_kind(kind)
+        wid = str(work_id).strip()
+        if not wid:
+            raise ValueError("work_id is required")
+        if lease_seconds < 30:
+            raise ValueError("lease_seconds must be at least 30")
+        now = _now()
+        lease_until = _iso(now + timedelta(seconds=lease_seconds))
+        assert_no_linklike_components(self.path)
+        if not self.path.exists():
+            raise LookupError(f"active work claim not found: {work_kind}/{wid}")
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                self._expire_unlocked(connection, now)
+                row = connection.execute(
+                    "SELECT * FROM work_claims "
+                    "WHERE kind=? AND work_id=? AND status='claimed'",
+                    (work_kind, wid),
+                ).fetchone()
+                if row is None:
+                    raise LookupError(f"active work claim not found: {work_kind}/{wid}")
+                claim = WorkClaim.from_row(row)
+                if claim.claimant != agent_name:
+                    raise PermissionError(
+                        f"work claim held by {claim.claimant}, not {agent_name}"
+                    )
+                if fencing_token is not None:
+                    cursor = connection.execute(
+                        "UPDATE work_claims SET lease_until=?, updated_at=? "
+                        "WHERE kind=? AND work_id=? AND status='claimed' "
+                        "AND fencing_token=?",
+                        (lease_until, _iso(now), work_kind, wid, int(fencing_token)),
+                    )
+                    if cursor.rowcount == 0:
+                        raise WorkClaimConflict(
+                            claim.to_dict(),
+                            message=(
+                                f"stale fencing token for work claim {work_kind}/{wid}: "
+                                f"expected {claim.fencing_token}, got {fencing_token}"
+                            ),
+                        )
+                else:
+                    connection.execute(
+                        "UPDATE work_claims SET lease_until=?, updated_at=? "
+                        "WHERE kind=? AND work_id=? AND status='claimed'",
+                        (lease_until, _iso(now), work_kind, wid),
+                    )
+                connection.execute("COMMIT")
+            finally:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+            refreshed = connection.execute(
+                "SELECT * FROM work_claims WHERE kind=? AND work_id=?",
+                (work_kind, wid),
+            ).fetchone()
+            return WorkClaim.from_row(refreshed)
 
-    def release(self, kind: str, work_id: str, *, agent: str) -> WorkClaim:
+    def release(
+        self,
+        kind: str,
+        work_id: str,
+        *,
+        agent: str,
+        fencing_token: int | None = None,
+    ) -> WorkClaim:
         agent_name = str(agent).strip()
         work_kind = _validate_kind(kind)
         wid = str(work_id).strip()
@@ -288,26 +378,56 @@ class WorkClaimStore:
                     (work_kind, wid),
                 ).fetchone()
                 if row is None:
-                    connection.execute("ROLLBACK")
                     raise LookupError(f"work claim not found: {work_kind}/{wid}")
                 claim = WorkClaim.from_row(row)
                 if claim.claimant and claim.claimant != agent_name:
-                    connection.execute("ROLLBACK")
                     raise PermissionError(
                         f"work claim held by {claim.claimant}, not {agent_name}"
                     )
-                connection.execute(
-                    "UPDATE work_claims SET status='open', claimant='', lease_until='', "
-                    "updated_at=? WHERE kind=? AND work_id=?",
-                    (_iso(now), work_kind, wid),
-                )
+                if fencing_token is not None:
+                    if (
+                        claim.status != WorkClaimStatus.CLAIMED
+                        or claim.fencing_token != int(fencing_token)
+                    ):
+                        raise WorkClaimConflict(
+                            claim.to_dict(),
+                            message=(
+                                f"stale fencing token for work claim {work_kind}/{wid}: "
+                                f"status={claim.status}, expected {claim.fencing_token}, "
+                                f"got {fencing_token}"
+                            ),
+                        )
+                    cursor = connection.execute(
+                        "UPDATE work_claims SET status='open', claimant='', lease_until='', "
+                        "updated_at=? WHERE kind=? AND work_id=? AND status='claimed' "
+                        "AND fencing_token=?",
+                        (_iso(now), work_kind, wid, int(fencing_token)),
+                    )
+                    if cursor.rowcount == 0:
+                        raise WorkClaimConflict(
+                            claim.to_dict(),
+                            message=(
+                                f"stale fencing token for work claim {work_kind}/{wid}: "
+                                f"expected {claim.fencing_token}, got {fencing_token}"
+                            ),
+                        )
+                else:
+                    validate_transition(
+                        claim.status,
+                        WorkClaimStatus.OPEN,
+                        WORK_CLAIM_TRANSITIONS,
+                        entity="work claim",
+                        allow_same=True,
+                    )
+                    connection.execute(
+                        "UPDATE work_claims SET status='open', claimant='', lease_until='', "
+                        "updated_at=? WHERE kind=? AND work_id=?",
+                        (_iso(now), work_kind, wid),
+                    )
                 connection.execute("COMMIT")
-            except Exception:
-                try:
+            finally:
+                if connection.in_transaction:
                     connection.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-                raise
             refreshed = connection.execute(
                 "SELECT * FROM work_claims WHERE kind=? AND work_id=?",
                 (work_kind, wid),
@@ -367,6 +487,7 @@ class WorkClaimStore:
                 claimant="",
                 lease_until="",
                 status="open",
+                fencing_token=claim.fencing_token,
                 created_at=claim.created_at,
                 updated_at=claim.updated_at,
             )

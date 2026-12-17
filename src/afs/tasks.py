@@ -19,8 +19,9 @@ from .context_paths import resolve_mount_root
 from .file_io import _write_lock
 from .models import MountType
 from .path_safety import assert_no_linklike_components
+from .state_machines import TASK_TRANSITIONS, TaskStatus, validate_transition
 
-VALID_STATUSES = ("pending", "claimed", "in_progress", "done", "failed")
+VALID_STATUSES = tuple(status.value for status in TaskStatus)
 _TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
@@ -269,6 +270,13 @@ class TaskQueue:
         self._assert_legacy_mutation_allowed(task)
         if status not in VALID_STATUSES:
             raise ValueError(f"Invalid status: {status}")
+        validate_transition(
+            task.status,
+            status,
+            TASK_TRANSITIONS,
+            entity="task",
+            allow_same=True,
+        )
         task.status = status
         task.updated_at = self._now_iso()
         if result:

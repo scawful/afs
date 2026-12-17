@@ -22,9 +22,21 @@ from .context_layout import LAYOUT_VERSION, detect_layout_version
 from .context_paths import resolve_mount_root
 from .models import MountType
 from .path_safety import assert_no_linklike_components
+from .state_machines import (
+    AGENT_RUN_TRANSITIONS,
+    AgentRunStatus,
+    InvalidStateTransition,
+    validate_transition,
+)
 
 _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-_TERMINAL_STATUSES = frozenset({"done", "failed", "abandoned"})
+_TERMINAL_STATUSES = frozenset(
+    {
+        AgentRunStatus.DONE.value,
+        AgentRunStatus.FAILED.value,
+        AgentRunStatus.ABANDONED.value,
+    }
+)
 
 
 def _now_iso() -> str:
@@ -355,7 +367,19 @@ class AgentRunStore:
             if run is None:
                 raise FileNotFoundError(f"Agent run not found: {run_id}")
             if run.status in _TERMINAL_STATUSES:
-                raise ValueError(f"Agent run {run_id} is already {run.status}")
+                raise InvalidStateTransition(
+                    run.status,
+                    status,
+                    entity="agent run",
+                    message=f"Agent run {run_id} is already {run.status}",
+                )
+            validate_transition(
+                run.status,
+                status,
+                AGENT_RUN_TRANSITIONS,
+                entity="agent run",
+                allow_same=False,
+            )
             now = _now_iso()
             run.status = status
             run.summary = summary
