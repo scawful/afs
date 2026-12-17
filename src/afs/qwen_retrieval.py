@@ -10,9 +10,10 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from .embeddings import QWEN3_QUERY_INSTRUCTION
 from .hybrid_search import HybridSearchHit
@@ -213,6 +214,8 @@ class QwenRetrieval:
                 if check_pressure:
                     check_pressure()
                 text = f"{hit.relative_path}\n{hit.text_preview}"
+                import numpy as np
+
                 score = float(np.dot(vectors, self.passage_vector(text)))
                 if not math.isfinite(score):
                     raise ValueError("Non-finite Qwen embedding score")

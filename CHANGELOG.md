@@ -6,6 +6,13 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
 
 ### Added
 
+- Expanded `FROZEN_SLIM_MCP_TOOLS` from 19 to 28 tools with swarm coordination
+  parity (`coord.status`, `claim.acquire`, `claim.release`, `claim.list`,
+  `work.ready`, `work.claim`, `work.update`, `handoff.agree`) and progressive
+  discovery (`afs.discover`). Deprecated `fs.*` and `hivemind.*` aliases are
+  hidden from `tools/list` while remaining callable by name. Added MCP
+  `resources/templates/list` and `isError: true` responses for runtime tool
+  execution failures.
 - `afs setup --yes --apply` has portable defaults and supports a JSON apply
   receipt. `afs setup --upgrade` verifies existing workspace state and
   extension manifests after an install update. Index rebuilds are opt-in.
