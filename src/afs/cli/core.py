@@ -1222,6 +1222,7 @@ def session_bootstrap_command(args: argparse.Namespace) -> int:
     from ..session_bootstrap import (
         build_session_bootstrap,
         render_session_bootstrap,
+        resolve_bootstrap_agent_name,
         run_engage_prediction,
         write_session_bootstrap_artifacts,
     )
@@ -1242,7 +1243,7 @@ def session_bootstrap_command(args: argparse.Namespace) -> int:
         project_path=project_path,
         task_limit=args.task_limit,
         message_limit=args.message_limit,
-        agent_name=getattr(args, "agent_name", "cli") or "cli",
+        agent_name=resolve_bootstrap_agent_name(getattr(args, "agent_name", None)),
         record_event=not args.no_write_artifacts,
         skills_prompt=str(getattr(args, "skills_prompt", "") or ""),
         skills_top_k=int(getattr(args, "skills_top_k", 5) or 0),
@@ -2723,7 +2724,10 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     session_bootstrap.add_argument(
         "--agent-name",
-        help="Agent name for registration (default: cli).",
+        help=(
+            "Agent whose messages and handoffs to show (default: $AFS_AGENT_NAME, else cli). "
+            "A bare name such as 'reviewer' also receives mail sent to 'reviewer-<id>'."
+        ),
     )
     session_bootstrap.add_argument(
         "--skills-prompt",

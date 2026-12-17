@@ -3,7 +3,7 @@
 Purpose: make AFS itself get used in an AFS-first way.
 
 Startup Contract
-1. Start with `./scripts/afs session bootstrap --short --json` or the MCP prompt `afs.session.bootstrap` with `short=true`. Load the full bootstrap only when the task needs its diagnostics.
+1. Start with `./scripts/afs session bootstrap --short --json` or the MCP prompt `afs.session.bootstrap` with `short=true`. Add `--agent-name NAME` (or export `AFS_AGENT_NAME`) to see messages and handoffs addressed to you. Load the full bootstrap only when the task needs its diagnostics.
 2. If bootstrap is unavailable, call `context.status`, then `context.query`; use `context.read`/`context.list` for scratchpad follow-up.
 3. Read scratchpad state and deferred notes before major edits.
 4. Use `context.query` before asking for context that may already be in memory, knowledge, or scratchpad.

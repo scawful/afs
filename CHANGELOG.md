@@ -44,6 +44,10 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
   and `coord status` session registration fields.
 - Windows: native PowerShell install and task-flow smoke, junction and
   extended-path checks, and a migration test that verifies apply fails closed.
+- `afs session bootstrap` takes its agent name from `AFS_AGENT_NAME` when
+  `--agent-name` is not given, so a harness can export it once and every
+  bootstrap shows that agent's messages and handoffs. Without any name, the
+  short brief's `pending` now carries a hint instead of silently omitting mail.
 - **afs-lite boundary** ([docs/AFS_LITE_BOUNDARY.md](docs/AFS_LITE_BOUNDARY.md)):
   core agent surface is files, mail, status, handoffs, and skill roots.
   Training and embeddings CLI/MCP entry points fail closed unless
@@ -59,6 +63,9 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
 
 ### Changed
 
+- The short session brief no longer cuts `state.md`/`deferred.md` silently: a
+  note over 1,200 characters is cut at a line break and ends with
+  `[truncated: N more chars, see <path>]`, and its entry carries `more_chars`.
 - Soft-deprecate MCP `fs.*` aliases (removal scheduled for 0.3) and mark
   legacy `afs.search` / `afs.codebase.*` as prefer-`context.query` surfaces.
 - Removed unreachable packages: benchmark(s), evaluation, quality, deployment,
