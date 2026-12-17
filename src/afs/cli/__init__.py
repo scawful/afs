@@ -129,11 +129,12 @@ def _load_runtime_config(config_path: Path | None) -> AFSConfig | None:
     if _INVOCATION_CONFIG_CACHE is not None and config_path in _INVOCATION_CONFIG_CACHE:
         return _INVOCATION_CONFIG_CACHE[config_path]
     from ..config import load_runtime_config_model
+    from ..runtime_paths import safe_cwd
 
     config, _resolved_config_path = load_runtime_config_model(
         config_path=config_path,
         merge_user=True,
-        start_dir=Path.cwd(),
+        start_dir=safe_cwd(),
     )
     if _INVOCATION_CONFIG_CACHE is not None:
         _INVOCATION_CONFIG_CACHE[config_path] = config

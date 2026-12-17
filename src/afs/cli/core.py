@@ -19,6 +19,7 @@ from ..event_log import read_agent_events
 from ..history import query_events
 from ..memory_consolidation import consolidate_history_to_memory
 from ..models import MountType
+from ..runtime_paths import _safe_resolve, safe_cwd
 from ._utils import (
     build_config,
     ensure_context_root,
@@ -45,19 +46,19 @@ def _load_service_manager(args: argparse.Namespace):
     from ..services import ServiceManager
 
     explicit_config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     config, config_path = load_runtime_config_model(
         config_path=explicit_config_path,
         merge_user=True,
-        start_dir=Path.cwd(),
+        start_dir=safe_cwd(),
     )
     return ServiceManager(config=config, config_path=config_path)
 
 
 def _resolve_command_context(args: argparse.Namespace) -> Path:
     config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     if not hasattr(args, "path"):
         args.path = None
@@ -77,12 +78,12 @@ def _load_manager_context_and_config_path(
 
     requested_path = getattr(args, "path", None)
     start_dir = (
-        Path(requested_path).expanduser().resolve()
+        _safe_resolve(Path(requested_path))
         if isinstance(requested_path, str) and requested_path.strip()
-        else Path.cwd()
+        else safe_cwd()
     )
     explicit_config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     config, resolved_config_path = load_runtime_config_model(
         config_path=explicit_config_path,
@@ -1277,7 +1278,7 @@ def session_context_command(args: argparse.Namespace) -> int:
 
     manager, context_path, _config_path = _load_manager_context_and_config_path(args)
     project_path = (
-        Path(args.path).expanduser().resolve()
+        _safe_resolve(Path(args.path))
         if isinstance(getattr(args, "path", None), str) and args.path.strip()
         else None
     )
