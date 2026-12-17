@@ -872,6 +872,71 @@ def context_query_command(args: argparse.Namespace) -> int:
         print("Provide a query string or --prefix for context query.")
         return 1
 
+    mode = str(getattr(args, "mode", "fts") or "fts").strip().lower()
+    if mode in {"hybrid", "vector", "memory"}:
+        if not args.query or not str(args.query).strip():
+            print(f"Provide a query string for --mode {mode}.")
+            return 1
+        query_text = str(args.query).strip()
+        if mode == "memory":
+            from ..memory_consolidation import search_memory
+
+            results = search_memory(
+                context_path, query_text, config=manager.config, limit=args.limit
+            )
+            payload = {
+                "context_path": str(context_path),
+                "mode": "memory",
+                "query": query_text,
+                "count": len(results),
+                "results": results,
+                "scope_id": "all-projects" if allow_all_projects else scoped.scope_id,
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2))
+                return 0
+            if not results:
+                print("(no results)")
+                return 0
+            for entry in results:
+                entry_id = entry.get("id", "?")
+                instruction = str(entry.get("instruction", ""))[:80]
+                print(f"  {entry_id}: {instruction}")
+            return 0
+
+        from ..search_service import ScopedSearchRequest, search_scoped
+
+        # Respect search_scoped's privacy boundary: hybrid stays local-first
+        # unless the caller explicitly requests vector/semantic retrieval.
+        result = search_scoped(
+            ScopedSearchRequest(
+                context_root=context_path,
+                project_path=project_path,
+                query=query_text,
+                mode="text",
+                limit=min(max(1, args.limit), 100),
+                rebuild=False,
+                semantic=(mode == "vector"),
+                all_projects=allow_all_projects,
+            ),
+            config=manager.config,
+        )
+        payload = result.to_dict()
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        response = result.response
+        print(
+            f"search: {len(response.results)} result(s)  mode={payload['mode']}  "
+            f"semantic={response.semantic_status}"
+        )
+        for hit in response.results:
+            location = f"{hit.source_path}:{hit.line_start}"
+            print(f"{hit.score:.6f}  [{hit.scope_id}]  {location}")
+            if hit.text_preview:
+                print(f"  {hit.text_preview.replace(chr(10), ' ')[:240]}")
+        return 0
+
     try:
         mount_types = _parse_mount_filters(args.mount)
     except ValueError as exc:
@@ -1109,6 +1174,12 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     def add_query_args(parser: argparse.ArgumentParser) -> None:
         add_context_args(parser)
         parser.add_argument("query", nargs="?", help="Search string for indexed paths/content.")
+        parser.add_argument(
+            "--mode",
+            choices=("fts", "hybrid", "vector", "memory"),
+            default="fts",
+            help="Retrieval backend: fts (default), hybrid, vector, or memory.",
+        )
         parser.add_argument(
             "--mount", action="append", help="Restrict to a mount type (repeatable)."
         )

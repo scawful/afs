@@ -853,10 +853,38 @@ def _task_queue(args: argparse.Namespace):
 
 
 def tasks_create_command(args: argparse.Namespace) -> int:
+    dependencies: list[dict[str, str]] = []
+    for target in getattr(args, "blocks", None) or ():
+        dependencies.append({"type": "blocks", "target": str(target)})
+    for target in getattr(args, "parent", None) or ():
+        dependencies.append({"type": "parent-child", "target": str(target)})
+    for target in getattr(args, "related", None) or ():
+        dependencies.append({"type": "related", "target": str(target)})
+    for target in getattr(args, "discovered_from", None) or ():
+        dependencies.append({"type": "discovered-from", "target": str(target)})
     task = _task_queue(args).create(
-        args.title.strip(), created_by=args.created_by, priority=args.priority, due=args.due
+        args.title.strip(),
+        created_by=args.created_by,
+        priority=args.priority,
+        due=args.due,
+        dependencies=dependencies or None,
     )
     print(json.dumps(task.to_dict(), indent=2) if args.json else f"created: {task.id} {task.title}")
+    return 0
+
+
+def tasks_ready_command(args: argparse.Namespace) -> int:
+    """List pending tasks with no unfinished ``blocks`` deps and no active claim."""
+    tasks = _task_queue(args).ready()
+    if args.json:
+        print(json.dumps([t.to_dict() for t in tasks], indent=2))
+        return 0
+    if not tasks:
+        print("no ready tasks")
+        return 0
+    for task in tasks:
+        due = f"\tdue {task.due}" if task.due else ""
+        print(f"{task.id}\t[ready]\tp{task.priority}\t{task.title}{due}")
     return 0
 
 
@@ -2505,14 +2533,52 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     tasks_ls.add_argument("--json", action="store_true", help="Output JSON.")
     tasks_ls.set_defaults(func=tasks_list_command)
 
-    tasks_create = tasks_sub.add_parser("create", help="Record a task in the current scope.")
+    tasks_create = tasks_sub.add_parser(
+        "create", aliases=("add",), help="Record a task in the current scope."
+    )
     add_context_args(tasks_create)
     tasks_create.add_argument("title")
     tasks_create.add_argument("--created-by", default="")
     tasks_create.add_argument("--priority", type=int, choices=range(1, 11), default=5)
     tasks_create.add_argument("--due", type=date.fromisoformat, help="Due date (YYYY-MM-DD).")
+    tasks_create.add_argument(
+        "--blocks",
+        action="append",
+        default=[],
+        metavar="TASK_ID",
+        help="Task ID that blocks this task until done (repeatable).",
+    )
+    tasks_create.add_argument(
+        "--parent",
+        action="append",
+        default=[],
+        metavar="TASK_ID",
+        help="Parent task ID (parent-child edge; repeatable).",
+    )
+    tasks_create.add_argument(
+        "--related",
+        action="append",
+        default=[],
+        metavar="TASK_ID",
+        help="Related task ID (repeatable).",
+    )
+    tasks_create.add_argument(
+        "--discovered-from",
+        action="append",
+        default=[],
+        dest="discovered_from",
+        metavar="TASK_ID",
+        help="Originating task ID (discovered-from edge; repeatable).",
+    )
     tasks_create.add_argument("--json", action="store_true", help="Output JSON.")
     tasks_create.set_defaults(func=tasks_create_command)
+
+    tasks_ready = tasks_sub.add_parser(
+        "ready", help="List pending, unblocked, unclaimed tasks."
+    )
+    add_context_args(tasks_ready)
+    tasks_ready.add_argument("--json", action="store_true", help="Output JSON.")
+    tasks_ready.set_defaults(func=tasks_ready_command)
 
     tasks_complete = tasks_sub.add_parser("complete", help="Complete a task in the current scope.")
     add_context_args(tasks_complete)

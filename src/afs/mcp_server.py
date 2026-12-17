@@ -2192,7 +2192,7 @@ def _tool_work_ready(arguments: dict[str, Any], manager: AFSManager) -> dict[str
     items: list[dict[str, Any]] = []
     if raw_kind in {"all", "task"}:
         queue = TaskQueue(context_path, scope_id=scoped.scope_id)
-        for task in queue.list(status="pending"):
+        for task in queue.ready(include_claimed=True):
             if task.id in claimed_tasks:
                 continue
             items.append(

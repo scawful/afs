@@ -528,6 +528,70 @@ def _split_executor(value: str) -> list[str]:
     return shlex.split(value)
 
 
+def work_ready_command(args: argparse.Namespace) -> int:
+    """List unclaimed, unblocked tasks and/or queued agent jobs."""
+    from ..agent_jobs import AgentJobQueue
+    from ..scopes import resolve_scope
+    from ..tasks import TaskQueue
+    from ..work_claims import WorkClaimStore
+
+    config_path = (
+        Path(args.config).expanduser().resolve()
+        if getattr(args, "config", None)
+        else None
+    )
+    manager = load_manager(config_path)
+    project, context, _override, _directory = resolve_context_paths(args, manager)
+    scoped = resolve_scope(context, requester_path=project, common=project == context)
+    kind = str(getattr(args, "kind", "all") or "all").strip().lower()
+    limit = max(1, int(getattr(args, "limit", 25) or 25))
+    active_claims = WorkClaimStore(context).list_claimed()
+    claimed_tasks = {c.work_id for c in active_claims if c.kind == "task"}
+    claimed_jobs = {c.work_id for c in active_claims if c.kind == "agent_job"}
+
+    items: list[dict[str, Any]] = []
+    if kind in {"all", "task"}:
+        for task in TaskQueue(context, scope_id=scoped.scope_id).ready(
+            include_claimed=True
+        ):
+            if task.id in claimed_tasks:
+                continue
+            items.append(
+                {
+                    "kind": "task",
+                    "id": task.id,
+                    "title": task.title,
+                    "status": task.status,
+                    "priority": task.priority,
+                    "due": task.due,
+                }
+            )
+    if kind in {"all", "agent_job"}:
+        for job in AgentJobQueue(context).list(status="queue"):
+            if job.id in claimed_jobs:
+                continue
+            items.append(
+                {
+                    "kind": "agent_job",
+                    "id": job.id,
+                    "title": job.title,
+                    "status": job.status,
+                    "priority": job.priority,
+                }
+            )
+    items.sort(key=lambda row: (int(row.get("priority", 5)), str(row["id"])))
+    payload = {"items": items[:limit], "total": len(items)}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+        return 0
+    if not payload["items"]:
+        print("no ready work")
+        return 0
+    for item in payload["items"]:
+        print(f"{item['kind']}\t{item['id']}\tp{item['priority']}\t{item['title']}")
+    return 0
+
+
 def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     """Register work-assistant command parsers."""
     work_parser = subparsers.add_parser(
@@ -538,6 +602,20 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     work_parser.add_argument("--json", action="store_true", help="Output JSON.")
     work_parser.set_defaults(func=work_summary_command, _allow_missing_subcommand=True)
     work_sub = work_parser.add_subparsers(dest="work_command")
+
+    ready_parser = work_sub.add_parser(
+        "ready", help="List unclaimed, unblocked tasks and queued agent jobs."
+    )
+    _add_context_args(ready_parser)
+    ready_parser.add_argument(
+        "--kind",
+        choices=("all", "task", "agent_job"),
+        default="all",
+        help="Filter by work kind.",
+    )
+    ready_parser.add_argument("--limit", type=int, default=25, help="Max items.")
+    ready_parser.add_argument("--json", action="store_true", help="Output JSON.")
+    ready_parser.set_defaults(func=work_ready_command)
 
     people_parser = work_sub.add_parser("people", help="People records.")
     people_sub = people_parser.add_subparsers(dest="people_command")
