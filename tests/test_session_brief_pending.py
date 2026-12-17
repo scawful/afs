@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import json
+from argparse import Namespace
 from datetime import datetime, timezone
 from pathlib import Path
 
+import afs.cli.core as cli_core_module
+from afs.agent_registry import AGENT_NAME_ENV
+from afs.cli.core import session_bootstrap_command
 from afs.handoff import HandoffStore
 from afs.manager import AFSManager
 from afs.messages import MessageBus
 from afs.schema import AFSConfig, GeneralConfig
-from afs.session_bootstrap import build_session_bootstrap, render_session_bootstrap
+from afs.session_bootstrap import (
+    build_session_bootstrap,
+    render_session_bootstrap,
+    resolve_bootstrap_agent_name,
+)
+from afs.session_brief import NO_AGENT_HINT, NOTE_CHARS
 
 
 def _setup(tmp_path: Path) -> tuple[AFSManager, Path]:
@@ -75,4 +84,86 @@ def test_brief_without_agent_skips_personal_sections(tmp_path: Path) -> None:
         "codex", "request", {"text": "hi"}, to="cursor"
     )
     result = build_session_bootstrap(manager, context, short=True)
-    assert result["pending"] == {"agent": ""}
+    assert result["pending"] == {"agent": "", "hint": NO_AGENT_HINT}
+    assert "--agent-name" in render_session_bootstrap(result)
+
+
+def _run_short_bootstrap_cli(
+    manager: AFSManager, context: Path, monkeypatch, capsys, agent_name: str | None
+) -> dict:
+    monkeypatch.setattr(cli_core_module, "load_manager", lambda _config_path=None: manager)
+    exit_code = session_bootstrap_command(
+        Namespace(
+            config=None,
+            path=None,
+            context_root=context,
+            context_dir=None,
+            task_limit=5,
+            message_limit=5,
+            agent_name=agent_name,
+            short=True,
+            native_skills=True,
+            no_write_artifacts=True,
+            json=True,
+        )
+    )
+    assert exit_code == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_cli_agent_name_defaults_to_env_and_role_sees_session_mail(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    manager, context = _setup(tmp_path)
+    bus = MessageBus(context, scope_id="common", include_legacy=True)
+    mail = bus.send("codex", "request", {"text": "for the reviewer role"}, to="reviewer-1a2b3c4d")
+    bus.send("codex", "request", {"text": "someone else"}, to="cursor")
+    monkeypatch.setenv(AGENT_NAME_ENV, "reviewer")
+
+    payload = _run_short_bootstrap_cli(manager, context, monkeypatch, capsys, agent_name=None)
+
+    assert payload["pending"]["agent"] == "reviewer"
+    assert [item["id"] for item in payload["pending"]["messages"]["items"]] == [mail.id]
+    assert "hint" not in payload["pending"]
+
+
+def test_cli_agent_name_flag_wins_over_env(tmp_path: Path, monkeypatch, capsys) -> None:
+    manager, context = _setup(tmp_path)
+    monkeypatch.setenv(AGENT_NAME_ENV, "reviewer")
+
+    payload = _run_short_bootstrap_cli(manager, context, monkeypatch, capsys, agent_name="cursor")
+
+    assert payload["pending"]["agent"] == "cursor"
+
+
+def test_resolve_bootstrap_agent_name_order(monkeypatch) -> None:
+    monkeypatch.delenv(AGENT_NAME_ENV, raising=False)
+    assert resolve_bootstrap_agent_name(None) == "cli"
+    monkeypatch.setenv(AGENT_NAME_ENV, "  ")
+    assert resolve_bootstrap_agent_name("") == "cli"
+    monkeypatch.setenv(AGENT_NAME_ENV, "reviewer")
+    assert resolve_bootstrap_agent_name(None) == "reviewer"
+    assert resolve_bootstrap_agent_name(" cursor ") == "cursor"
+
+
+def test_brief_marks_truncated_notes_with_remaining_chars(tmp_path: Path) -> None:
+    manager, context = _setup(tmp_path)
+    scratchpad = context / "scratchpad"
+    lines = [f"- item {index}: " + "x" * 60 for index in range(40)]
+    deferred = scratchpad / "deferred.md"
+    deferred.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (scratchpad / "state.md").write_text("short state\n", encoding="utf-8")
+
+    result = build_session_bootstrap(manager, context, short=True)
+    notes = {Path(note["path"]).name: note for note in result["notes"]}
+
+    assert notes["state.md"]["truncated"] is False
+    assert notes["state.md"]["text"] == "short state\n"
+    note = notes["deferred.md"]
+    assert note["truncated"] is True
+    shown, marker = note["text"].rsplit("\n", 1)
+    assert marker == f"[truncated: {note['more_chars']} more chars, see {deferred}]"
+    assert len(shown) <= NOTE_CHARS
+    assert shown.endswith("x")  # cut on a line break, not mid-item
+    assert len(shown) + note["more_chars"] == len(deferred.read_text(encoding="utf-8"))
+    assert marker in render_session_bootstrap(result)

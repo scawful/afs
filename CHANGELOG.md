@@ -44,6 +44,10 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
   and `coord status` session registration fields.
 - Windows: native PowerShell install and task-flow smoke, junction and
   extended-path checks, and a migration test that verifies apply fails closed.
+- `afs session bootstrap` takes its agent name from `AFS_AGENT_NAME` when
+  `--agent-name` is not given, so a harness can export it once and every
+  bootstrap shows that agent's messages and handoffs. Without any name, the
+  short brief's `pending` now carries a hint instead of silently omitting mail.
 - **afs-lite boundary** ([docs/AFS_LITE_BOUNDARY.md](docs/AFS_LITE_BOUNDARY.md)):
   core agent surface is files, mail, status, handoffs, and skill roots.
   Training and embeddings CLI/MCP entry points fail closed unless
@@ -59,10 +63,29 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
 
 ### Changed
 
+- The short session brief no longer cuts `state.md`/`deferred.md` silently: a
+  note over 1,200 characters is cut at a line break and ends with
+  `[truncated: N more chars, see <path>]`, and its entry carries `more_chars`.
 - Soft-deprecate MCP `fs.*` aliases (removal scheduled for 0.3) and mark
   legacy `afs.search` / `afs.codebase.*` as prefer-`context.query` surfaces.
 - Removed unreachable packages: benchmark(s), evaluation, quality, deployment,
   comparison, pretraining, moe, registry, notifications (health retained).
+
+### Fixed
+
+- `afs context validate` no longer fails on contexts without the retired
+  `hivemind/` directory: `messages/` satisfies that role (a custom directory
+  mapping is still required as configured).
+- `afs health status` no longer reports CRITICAL for a healthy setup: the
+  overall score is normalized by the weights of the categories that ran, so a
+  basic check that only scores "system" reads 0.8 as 0.8 instead of 0.2.
+- The test suite isolates the agent registry (`AFS_AGENT_REGISTRY_PATH` per
+  test), so running tests no longer leaves fake entries in
+  `~/.afs/agent_registry.json`.
+- `afs services status` and the `afs health` maintenance line report a service
+  that runs under an installed systemd/launchd unit as running; only processes
+  started by `afs services start` used to count, so active units showed
+  `stopped`.
 
 ### Added (earlier)
 

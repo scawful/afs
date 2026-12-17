@@ -39,6 +39,7 @@ def _isolated_host_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
     monkeypatch.setenv("AFS_CONFIG_HOME", str(config_home / "afs"))
+    monkeypatch.setenv("AFS_NO_CLI_HISTORY", "1")
 
 
 @pytest.fixture(autouse=True)

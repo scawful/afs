@@ -14,10 +14,17 @@ afs session bootstrap --native-skills --token-budget 2000 --no-write-artifacts -
 
 `--short` reads only `state.md` and `deferred.md` from the authorized scratchpad
 scopes, at most 1,200 characters per note, and returns configured skill roots.
-Truncated notes carry a flag and a source path. It does not scan indexes, match
+A longer note is cut at a line break and ends with a
+`[truncated: N more chars, see <path>]` marker; its entry also carries
+`truncated` and `more_chars`. It does not scan indexes, match
 skills, register an agent, or write bootstrap artifacts. It is a brief, not a
 complete health report. Omit `--short` for the existing full packet. The full
 packet's token budget is an estimate, not a provider tokenizer limit.
+
+Pending messages and handoffs appear only for a named agent: pass
+`--agent-name NAME` or export `AFS_AGENT_NAME` (the flag wins). A bare name such
+as `reviewer` also receives mail sent to `reviewer-<id>`, so a role keeps its
+mail across sessions. Without a name, `pending` carries a hint instead.
 
 The `afs.session.bootstrap` MCP prompt also accepts `short=true` and
 `native_skills=true`. In a v2 context, supply the registered `project_path` to

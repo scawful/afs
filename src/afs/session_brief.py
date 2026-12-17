@@ -23,6 +23,13 @@ MAX_INBOX_LINES = 6
 MAX_BOARD_HOLDS = 6
 INBOX_RECENT_HOURS = 72
 LINE_CHARS = 240
+NOTE_CHARS = 1200
+NOTE_READ_LIMIT = 1_000_000
+NO_AGENT_HINT = (
+    "No agent name, so messages and handoffs are not shown. Pass --agent-name NAME "
+    "or set AFS_AGENT_NAME; a bare name such as 'reviewer' also receives mail sent "
+    "to 'reviewer-<id>'."
+)
 _LOCK_PATH = re.compile(r"(/\S+?\.lock)\b")
 _NO_HOLDS = re.compile(r"^(none|no\b|-|all claims released)", re.IGNORECASE)
 
@@ -30,6 +37,31 @@ _NO_HOLDS = re.compile(r"^(none|no\b|-|all claims released)", re.IGNORECASE)
 def _clip(text: str, width: int = LINE_CHARS) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= width else text[: width - 3] + "..."
+
+
+def _read_note(path: Path) -> dict[str, Any]:
+    """Return up to NOTE_CHARS of a note; mark what was left out instead of cutting silently.
+
+    The cut lands on the last line break inside the cap when one is close enough,
+    so the brief never ends mid-item, and the marker says how much is missing.
+    """
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        text = stream.read(NOTE_READ_LIMIT + 1)
+    if len(text) <= NOTE_CHARS:
+        return {"path": str(path), "text": text, "truncated": False}
+    cut = text.rfind("\n", 0, NOTE_CHARS + 1)
+    if cut < NOTE_CHARS // 2:
+        cut = NOTE_CHARS
+    shown = text[:cut].rstrip()
+    more = len(text) - len(shown)
+    amount = f"{more}+" if len(text) > NOTE_READ_LIMIT else str(more)
+    marker = f"[truncated: {amount} more chars, see {path}]"
+    return {
+        "path": str(path),
+        "text": f"{shown}\n{marker}",
+        "truncated": True,
+        "more_chars": more,
+    }
 
 
 def _pending_messages(
@@ -169,11 +201,11 @@ def build_session_brief(
             path = _safe_scoped_candidate(root / name, root=root, scoped=scope)
             if path is None or not path.is_file():
                 continue
-            with path.open(encoding="utf-8", errors="replace") as stream:
-                text = stream.read(1201)
-            notes.append({"path": str(path), "text": text[:1200], "truncated": len(text) > 1200})
+            notes.append(_read_note(path))
     agent = agent_name.strip() if agent_name and agent_name != "cli" else ""
     pending: dict[str, Any] = {"agent": agent}
+    if not agent:
+        pending["hint"] = NO_AGENT_HINT
     collectors: list[tuple[str, Any]] = [
         ("coordination", lambda: _coordination_files(roots, agent, datetime.now(timezone.utc))),
     ]
@@ -256,7 +288,7 @@ def render_session_brief(summary: dict[str, Any]) -> str:
         lines.extend(f"- {h['owner']} {h['stamp']}: {h['holds']}" for h in board["holds"])
     for note in summary["notes"]:
         lines.extend(["", note["path"], note["text"]])
-        if note["truncated"]:
-            lines.append("[truncated; read the source when relevant]")
+    if pending.get("hint"):
+        lines.extend(["", pending["hint"]])
     lines.extend(["", "Skill roots:", *summary["skills"]["roots"], "", summary["guidance"]])
     return "\n".join(lines)

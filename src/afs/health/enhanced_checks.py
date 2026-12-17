@@ -1142,13 +1142,18 @@ class EnhancedHealthChecker:
         for score in self.scores:
             category_scores[score.category].append(score.score)
 
+        # Normalize by the weights of the categories that actually ran: a basic
+        # check only scores "system", and 0.8 there must read as 0.8, not 0.2.
         total_score = 0.0
+        total_weight = 0.0
         for category, scores in category_scores.items():
-            category_avg = sum(scores) / len(scores) if scores else 0.5
             weight = weights.get(category, 0.0)
-            total_score += category_avg * weight
+            if weight <= 0.0 or not scores:
+                continue
+            total_score += (sum(scores) / len(scores)) * weight
+            total_weight += weight
 
-        return total_score
+        return total_score / total_weight if total_weight else 0.5
 
     def _load_trends(self) -> None:
         """Load historical trend data."""

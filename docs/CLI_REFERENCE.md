@@ -84,6 +84,7 @@ Codex, Claude, Cursor and Antigravity sessions share the same surfaces:
 ```bash
 # What is waiting for me (also injected by the session-start hooks)
 ./scripts/afs session bootstrap --short --agent-name cursor --path "$PWD"
+AFS_AGENT_NAME=cursor ./scripts/afs session bootstrap --short --path "$PWD"   # same, name from env
 ./scripts/afs messages list --to cursor --path "$PWD"
 ./scripts/afs messages send --to codex --text "please rerun CI" --path "$PWD"
 ./scripts/afs messages ack <message-id> --by cursor --done --path "$PWD"

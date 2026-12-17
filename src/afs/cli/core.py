@@ -19,6 +19,7 @@ from ..event_log import read_agent_events
 from ..history import query_events
 from ..memory_consolidation import consolidate_history_to_memory
 from ..models import MountType
+from ..runtime_paths import _safe_resolve, safe_cwd
 from ._utils import (
     build_config,
     ensure_context_root,
@@ -45,19 +46,19 @@ def _load_service_manager(args: argparse.Namespace):
     from ..services import ServiceManager
 
     explicit_config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     config, config_path = load_runtime_config_model(
         config_path=explicit_config_path,
         merge_user=True,
-        start_dir=Path.cwd(),
+        start_dir=safe_cwd(),
     )
     return ServiceManager(config=config, config_path=config_path)
 
 
 def _resolve_command_context(args: argparse.Namespace) -> Path:
     config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     if not hasattr(args, "path"):
         args.path = None
@@ -77,12 +78,12 @@ def _load_manager_context_and_config_path(
 
     requested_path = getattr(args, "path", None)
     start_dir = (
-        Path(requested_path).expanduser().resolve()
+        _safe_resolve(Path(requested_path))
         if isinstance(requested_path, str) and requested_path.strip()
-        else Path.cwd()
+        else safe_cwd()
     )
     explicit_config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     config, resolved_config_path = load_runtime_config_model(
         config_path=explicit_config_path,
@@ -1222,6 +1223,7 @@ def session_bootstrap_command(args: argparse.Namespace) -> int:
     from ..session_bootstrap import (
         build_session_bootstrap,
         render_session_bootstrap,
+        resolve_bootstrap_agent_name,
         run_engage_prediction,
         write_session_bootstrap_artifacts,
     )
@@ -1242,7 +1244,7 @@ def session_bootstrap_command(args: argparse.Namespace) -> int:
         project_path=project_path,
         task_limit=args.task_limit,
         message_limit=args.message_limit,
-        agent_name=getattr(args, "agent_name", "cli") or "cli",
+        agent_name=resolve_bootstrap_agent_name(getattr(args, "agent_name", None)),
         record_event=not args.no_write_artifacts,
         skills_prompt=str(getattr(args, "skills_prompt", "") or ""),
         skills_top_k=int(getattr(args, "skills_top_k", 5) or 0),
@@ -1276,7 +1278,7 @@ def session_context_command(args: argparse.Namespace) -> int:
 
     manager, context_path, _config_path = _load_manager_context_and_config_path(args)
     project_path = (
-        Path(args.path).expanduser().resolve()
+        _safe_resolve(Path(args.path))
         if isinstance(getattr(args, "path", None), str) and args.path.strip()
         else None
     )
@@ -2723,7 +2725,10 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     session_bootstrap.add_argument(
         "--agent-name",
-        help="Agent name for registration (default: cli).",
+        help=(
+            "Agent whose messages and handoffs to show (default: $AFS_AGENT_NAME, else cli). "
+            "A bare name such as 'reviewer' also receives mail sent to 'reviewer-<id>'."
+        ),
     )
     session_bootstrap.add_argument(
         "--skills-prompt",

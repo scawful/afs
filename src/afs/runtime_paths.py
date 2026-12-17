@@ -10,9 +10,33 @@ import os
 from pathlib import Path
 
 
+def _safe_resolve(path: Path) -> Path:
+    try:
+        return path.expanduser().resolve()
+    except OSError:
+        try:
+            return path.expanduser()
+        except OSError:
+            return path
+
+
+def safe_cwd() -> Path:
+    """Return Path.cwd() safely, falling back to PWD or home on OSError."""
+    try:
+        return Path.cwd()
+    except OSError:
+        pwd = os.environ.get("PWD")
+        if pwd:
+            try:
+                return Path(pwd)
+            except OSError:
+                pass
+        return Path.home()
+
+
 def _env_path(name: str) -> Path | None:
     value = os.getenv(name, "").strip()
-    return Path(value).expanduser().resolve() if value else None
+    return _safe_resolve(Path(value)) if value else None
 
 
 def default_config_root() -> Path:
@@ -36,12 +60,22 @@ def default_workspace_root(start_dir: Path | None = None) -> Path:
     if configured := _env_path("AFS_WORKSPACE_ROOT"):
         return configured
 
-    current = (start_dir or Path.cwd()).expanduser().resolve()
-    if current.is_file():
-        current = current.parent
-    for candidate in (current, *current.parents):
-        if (candidate / "WORKSPACE.toml").is_file():
-            return candidate
+    try:
+        current = _safe_resolve(start_dir) if start_dir is not None else _safe_resolve(safe_cwd())
+    except OSError:
+        return Path.home()
+
+    try:
+        if current.is_file():
+            current = current.parent
+        for candidate in (current, *current.parents):
+            try:
+                if (candidate / "WORKSPACE.toml").is_file():
+                    return candidate
+            except OSError:
+                continue
+    except OSError:
+        pass
     return current
 
 
@@ -59,7 +93,7 @@ def default_training_dataset(filename: str) -> Path:
 
 def default_worktrees_root(repo_path: Path) -> Path:
     """Return an isolated worktree directory namespaced by repository."""
-    repo = repo_path.expanduser().resolve()
+    repo = _safe_resolve(repo_path)
     if configured := _env_path("AFS_WORKTREES_ROOT"):
         return configured / repo.name
     return repo.parent / ".afs-worktrees" / repo.name

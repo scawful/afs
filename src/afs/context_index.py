@@ -67,6 +67,7 @@ _TEXT_SUFFIXES = {
     ".json",
     ".lua",
     ".md",
+    ".org",
     ".ps1",
     ".py",
     ".rs",
