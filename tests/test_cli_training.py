@@ -29,6 +29,25 @@ def test_training_parser_registers_phase_two_commands() -> None:
     assert "freshness-gate" in training_subparsers.choices
     assert "extract-sessions" in training_subparsers.choices
     assert "generate-router-data" in training_subparsers.choices
+    assert "antigravity-status" in training_subparsers.choices
+    assert "dataset" in training_subparsers.choices
+    assert "run" in training_subparsers.choices
+    for removed in (
+        "prepare",
+        "convert",
+        "registry-list",
+        "registry-create",
+        "registry-compare",
+        "history-export",
+        "antigravity-export",
+        "gemini-export",
+        "claude-export",
+        "codex-export",
+        "codex-history-import",
+        "toolbench-export",
+        "rebalance",
+    ):
+        assert removed not in training_subparsers.choices
 
 
 def test_training_freshness_gate_json_output(monkeypatch, tmp_path: Path, capsys) -> None:

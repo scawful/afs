@@ -222,6 +222,7 @@ class AgentJobQueue:
 
     def __init__(self, context_path: Path) -> None:
         assert_mount_allowed(MountType.ITEMS, operation="access")
+        self._context_path = context_path.expanduser().resolve()
         self._items_root = resolve_mount_root(context_path, MountType.ITEMS)
         self._root = self._items_root / "agent_jobs"
 
@@ -487,13 +488,18 @@ class AgentJobQueue:
             raise ValueError(f"Invalid job state: {status}")
         self._ensure_durable()
         with file_lock(self._lock_path()):
-            return self._move_unlocked(
+            job = self._move_unlocked(
                 job_id,
                 status,
                 assigned_to=assigned_to,
                 result=result,
                 run_id=run_id,
             )
+        if status in {"queue", "done", "failed", "archived"}:
+            from .work_claims import WorkClaimStore
+
+            WorkClaimStore(self._context_path).clear("agent_job", job.id)
+        return job
 
     def _move_unlocked(
         self,

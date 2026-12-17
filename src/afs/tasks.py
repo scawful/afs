@@ -253,7 +253,12 @@ class TaskQueue:
         result: dict[str, Any] | None = None,
     ) -> Task:
         with self.transaction(task_id):
-            return self._update_status(task_id, status, result=result)
+            task = self._update_status(task_id, status, result=result)
+        if status in {"pending", "done", "failed"}:
+            from .work_claims import WorkClaimStore
+
+            WorkClaimStore(self._context_path).clear("task", task.id)
+        return task
 
     def _update_status(
         self, task_id: str, status: str, *, result: dict[str, Any] | None = None

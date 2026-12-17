@@ -20,6 +20,7 @@ def push_text(
     project_path: str | None = None,
     remote_afs: str = "afs",
     mkdirs: bool = False,
+    common: bool = False,
 ) -> dict[str, Any]:
     """Send content on stdin to a single conditional write, never a tree sync.
 
@@ -39,6 +40,8 @@ def push_text(
     ]
     if project_path:
         command += ["--path", project_path]
+    if common:
+        command.append("--common")
     if mkdirs:
         command.append("--mkdirs")
     result = subprocess.run(

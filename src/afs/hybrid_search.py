@@ -19,9 +19,10 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from .embeddings import (
     DEFAULT_GEMINI_DIMENSION,
@@ -686,6 +687,8 @@ class HybridSearchEngine:
         # link/reparse rejection cannot be downgraded to ordinary index
         # corruption and silently hidden behind text fallback.
         vector_path = self.vector_path
+        import numpy as np
+
         try:
             matrix = np.load(vector_path, mmap_mode="r", allow_pickle=False)
         except (OSError, ValueError) as exc:
@@ -693,16 +696,28 @@ class HybridSearchEngine:
         if matrix.ndim != 2 or matrix.shape[1] != collection.dimension:
             return [], "unhealthy", "vector collection shape does not match metadata"
 
-        ranked: list[tuple[str, float]] = []
+        doc_ids: list[str] = []
+        row_indices: list[int] = []
         for document in documents:
             if document.vector_row is None:
                 continue
             if document.vector_row < 0 or document.vector_row >= matrix.shape[0]:
                 return [], "unhealthy", "vector row points outside the collection"
-            score = float(np.dot(matrix[document.vector_row], query_vector))
-            ranked.append((document.doc_id, score))
-        if not ranked:
+            doc_ids.append(document.doc_id)
+            row_indices.append(document.vector_row)
+        if not doc_ids:
             return [], "disabled", "no vectors are available in the selected scopes"
+        selected = (
+            matrix
+            if len(row_indices) == matrix.shape[0]
+            and all(idx == pos for pos, idx in enumerate(row_indices))
+            else matrix[row_indices]
+        )
+        scores = selected @ query_vector
+        ranked = [
+            (doc_id, float(score))
+            for doc_id, score in zip(doc_ids, scores.tolist(), strict=True)
+        ]
         ranked.sort(key=lambda item: (-item[1], item[0]))
         return ranked, "ready", None
 
@@ -760,6 +775,8 @@ class HybridSearchEngine:
                 for document in documents:
                     _insert_document(connection, document)
                 connection.commit()
+
+            import numpy as np
 
             dimension = collection.dimension or 0
             matrix = (
@@ -1395,6 +1412,8 @@ def _document_id(source: HybridSource, root: Path, rel: str, chunk_index: int) -
 
 
 def _normalize_vector(values: Sequence[float] | np.ndarray) -> np.ndarray | None:
+    import numpy as np
+
     vector = np.asarray(values, dtype=np.float32)
     if vector.ndim != 1 or vector.size == 0 or not np.all(np.isfinite(vector)):
         return None
