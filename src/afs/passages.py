@@ -117,8 +117,8 @@ def _plan(
                 break
             delegate = re.match(r"\s*return (\w+)\(", line)
             if delegate:
-                definition = re.compile(r"^[\w:<>]+\s+" + re.escape(delegate[1]) + r"\(")
-                definitions = [i for i, text in enumerate(lines) if definition.match(text)]
+                definition_re = re.compile(r"^[\w:<>]+\s+" + re.escape(delegate[1]) + r"\(")
+                definitions = [i for i, text in enumerate(lines) if definition_re.match(text)]
                 if len(definitions) == 1:
                     lo = definitions[0]
                     end = next((i for i in range(lo, len(lines)) if lines[i] == "}"), lo)
@@ -283,7 +283,8 @@ def render(
     terms = concepts(query + " " + focused) - _SKIP
     exact = set(_EXACT.findall((query + " " + focused).lower()))
     fields = frozenset(re.findall(r"\b[A-Z][A-Z0-9_]{3,}\b", query + " " + focused))
-    plans, labels = [], []
+    plans: list[Plan] = []
+    labels: list[tuple[str, str]] = []
     available = budget - len(header)
     for hit in picks:
         path = hit.relative_path

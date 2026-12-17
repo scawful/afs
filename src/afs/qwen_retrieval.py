@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -239,9 +240,10 @@ class QwenRetrieval:
             relevance = self.reranker.relevance(query, doc)
             if not 0 <= relevance <= 1:
                 raise ValueError("Invalid Qwen relevance score")
-            hit.signals["qwen_reranker"] = {"input_rank": position, "score": relevance}
+            reranker_signal: dict[str, Any] = {"input_rank": position, "score": relevance}
             if reranker_only:
-                hit.signals["qwen_reranker"]["mode"] = "reranker-only"
+                reranker_signal["mode"] = "reranker-only"
+            hit.signals["qwen_reranker"] = reranker_signal
             results.append(replace(hit, score=relevance))
         # Combine ranks, since raw model probabilities and retrieval scores
         # have unrelated scales. Break ties in favor of the cross-encoder.

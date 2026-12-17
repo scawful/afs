@@ -296,7 +296,11 @@ def _exchange(folder, request):
             time.sleep(min(0.05, _remaining(deadline)))
 
 
-def rank_remote(query, candidates, limit):
+def rank_remote(
+    query: str,
+    candidates: list[HybridSearchHit],
+    limit: int,
+) -> list[HybridSearchHit]:
     try:
         key, _ = _settings()
     except FileNotFoundError as exc:
