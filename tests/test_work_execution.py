@@ -547,3 +547,68 @@ def test_execute_failure_leaves_approval_retryable(tmp_path: Path) -> None:
     assert approval["status"] == "approved"
     assert approval["result"]["returncode"] == 7
     assert store.list_activity()[0]["activity_type"] == "approval_execution_failed"
+
+
+def test_execute_approved_action_supports_registered_confirmation_channel_and_fails_closed(
+    tmp_path: Path,
+) -> None:
+    from afs import human_provenance as provenance
+
+    context_root = tmp_path / ".context"
+    context_root.mkdir()
+    store = WorkAssistantStore(context_root)
+    approval_id = store.create_approval(
+        target_system="issue-tracker",
+        target_id="ticket-7",
+        action="post_ticket_comment",
+        summary="Post comment via IDE dialog",
+        preview={"body": "LGTM from IDE"},
+    )
+
+    # Unregistered channel fails closed before execution.
+    with pytest.raises(HumanApprovalRequiredError, match="not registered"):
+        confirm_human_approval(
+            {"action": "post_ticket_comment", "approval_id": approval_id, "target_system": "issue-tracker"},
+            confirmation_channel="mcp_app_dialog",
+        )
+
+    provenance.register_confirmation_channel(
+        "mcp_app_dialog",
+        lambda: (lambda _prompt: approval_id),
+    )
+    broker = provenance.HumanDecisionBroker(channel="mcp_app_dialog")
+    auth = broker.confirm_token(
+        approval_id,
+        "Confirm?",
+        scope=store.human_authorization_scope("approve", approval_id, "reviewed in app"),
+    )
+    assert auth is not None
+    assert store.approve_human(approval_id, rationale="reviewed in app", authorization=auth)
+
+    # Unregistering the channel before execution fails closed on stored decision_via.
+    provenance.unregister_confirmation_channel("mcp_app_dialog")
+    with pytest.raises(HumanApprovalRequiredError, match="unregistered channel"):
+        execute_approved_action(
+            store,
+            context_root=context_root,
+            approval_id=approval_id,
+            executor_command=[sys.executable, "-c", "print('must not run')"],
+            confirmation_channel="mcp_app_dialog",
+        )
+
+    # Re-registering allows full end-to-end execution through the channel.
+    provenance.register_confirmation_channel(
+        "mcp_app_dialog",
+        lambda: (lambda _prompt: approval_id),
+    )
+    result = execute_approved_action(
+        store,
+        context_root=context_root,
+        approval_id=approval_id,
+        executor_command=[sys.executable, "-c", "import json; print(json.dumps({'ok': True}))"],
+        confirmation_channel="mcp_app_dialog",
+    )
+    assert result["status"] == "applied"
+    stored = store.get_approval(approval_id)
+    assert stored is not None
+    assert stored["decision_via"] == "mcp_app_dialog"

@@ -50,6 +50,10 @@ class MCPToolDefinition:
     allow_hidden_call: bool = False
     # Omit deprecated compatibility aliases from tools/list while keeping them callable.
     hidden: bool = False
+    # Optional MCP tool metadata preserved on tools/list specs.
+    meta: dict[str, Any] | None = None
+    annotations: dict[str, Any] | None = None
+    output_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.allow_hidden_call, bool):
@@ -60,13 +64,26 @@ class MCPToolDefinition:
             raise ValueError(
                 "MCP tool catalog must be one of: '', 'full', 'slim'"
             )
+        if self.meta is not None and not isinstance(self.meta, dict):
+            raise ValueError("MCP tool _meta must be a dict")
+        if self.annotations is not None and not isinstance(self.annotations, dict):
+            raise ValueError("MCP tool annotations must be a dict")
+        if self.output_schema is not None and not isinstance(self.output_schema, dict):
+            raise ValueError("MCP tool outputSchema must be a dict")
 
     def to_spec(self) -> dict[str, Any]:
-        return {
+        spec: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "inputSchema": self.input_schema,
         }
+        if self.output_schema is not None:
+            spec["outputSchema"] = dict(self.output_schema)
+        if self.annotations is not None:
+            spec["annotations"] = dict(self.annotations)
+        if self.meta is not None:
+            spec["_meta"] = dict(self.meta)
+        return spec
 
 
 @dataclass(frozen=True)
@@ -77,14 +94,27 @@ class MCPResourceDefinition:
     mime_type: str
     handler: ResourceHandler
     source: str = "core"
+    meta: dict[str, Any] | None = None
+    annotations: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.meta is not None and not isinstance(self.meta, dict):
+            raise ValueError("MCP resource _meta must be a dict")
+        if self.annotations is not None and not isinstance(self.annotations, dict):
+            raise ValueError("MCP resource annotations must be a dict")
 
     def to_spec(self) -> dict[str, Any]:
-        return {
+        spec: dict[str, Any] = {
             "uri": self.uri,
             "name": self.name,
             "description": self.description,
             "mimeType": self.mime_type,
         }
+        if self.annotations is not None:
+            spec["annotations"] = dict(self.annotations)
+        if self.meta is not None:
+            spec["_meta"] = dict(self.meta)
+        return spec
 
 
 @dataclass(frozen=True)

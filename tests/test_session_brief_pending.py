@@ -167,3 +167,57 @@ def test_brief_marks_truncated_notes_with_remaining_chars(tmp_path: Path) -> Non
     assert shown.endswith("x")  # cut on a line break, not mid-item
     assert len(shown) + note["more_chars"] == len(deferred.read_text(encoding="utf-8"))
     assert marker in render_session_bootstrap(result)
+
+
+def test_brief_contributors_are_bounded_ordered_and_fail_open(tmp_path: Path) -> None:
+    from afs.session_brief import (
+        MAX_CONTRIBUTED_SECTION_LINES,
+        BriefContributorContext,
+        BriefSection,
+        register_brief_contributor,
+        registered_brief_contributors,
+        unregister_brief_contributor,
+    )
+
+    class _StatusContributor:
+        name = "work_status"
+
+        def contribute(self, context: BriefContributorContext) -> BriefSection:
+            return BriefSection(
+                name=self.name,
+                title="Work Status",
+                lines=(f"Agent {context.agent_name} on {context.scope_id}",),
+                data={"open_items": 2},
+            )
+
+    def _noisy_contributor(_context: BriefContributorContext) -> dict:
+        return {
+            "title": "Noisy Feed",
+            "lines": [f"line-{idx} " + "a" * 300 for idx in range(MAX_CONTRIBUTED_SECTION_LINES + 5)],
+        }
+
+    def _broken_contributor(_context: BriefContributorContext) -> dict:
+        raise RuntimeError("backend offline")
+
+    register_brief_contributor("noisy", _noisy_contributor, priority=20)
+    register_brief_contributor("work_status", _StatusContributor(), priority=10)
+    register_brief_contributor("broken", _broken_contributor, priority=15)
+    assert registered_brief_contributors() == ("work_status", "broken", "noisy")
+
+    manager, context = _setup(tmp_path)
+    result = build_session_bootstrap(manager, context, short=True, agent_name="reviewer")
+
+    sections = result["contributed_sections"]
+    assert [s["name"] for s in sections] == ["work_status", "noisy"]
+    assert sections[0]["lines"] == ["Agent reviewer on common"]
+    assert sections[0]["data"] == {"open_items": 2}
+    assert sections[1]["truncated"] is True
+    assert len(sections[1]["lines"]) <= MAX_CONTRIBUTED_SECTION_LINES
+    assert result["contributor_errors"] == ["broken: backend offline"]
+
+    rendered = render_session_bootstrap(result)
+    assert "Work Status:" in rendered
+    assert "Agent reviewer on common" in rendered
+
+    assert unregister_brief_contributor("broken") is True
+    assert "broken" not in registered_brief_contributors()

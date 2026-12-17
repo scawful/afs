@@ -64,12 +64,18 @@ def _enable_optional_feature_gates(monkeypatch: pytest.MonkeyPatch) -> None:
 def _isolated_extension_discovery_and_registries(monkeypatch: pytest.MonkeyPatch):
     """Keep ambient repo/home extension dirs and global registries out of unit tests."""
     import afs.extensions as extensions_module
+    from afs.human_provenance import reset_confirmation_channels
+    from afs.message_doorbell import reset_host_ringers
+    from afs.session_brief import clear_brief_contributors
 
     monkeypatch.setattr(extensions_module, "_default_extension_dirs", lambda: [])
     monkeypatch.delenv("AFS_EXTENSION_DIRS", raising=False)
     monkeypatch.delenv("AFS_EXTENSION_REPO_ROOTS", raising=False)
     monkeypatch.delenv("AFS_ENABLED_EXTENSIONS", raising=False)
     yield
+    clear_brief_contributors()
+    reset_host_ringers()
+    reset_confirmation_channels()
     extensions_module.clear_extension_import_roots()
 
 

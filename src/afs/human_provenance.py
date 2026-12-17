@@ -18,20 +18,93 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, TextIO
 
 TtyReader = Callable[[str], "str | None"]
+ConfirmationChannelFactory = Callable[[], TtyReader]
+
+DEFAULT_CONFIRMATION_CHANNEL = "controlling_terminal"
+_CHANNEL_NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 
 _AUTHORIZATION_SEAL = object()
 _AUTHORIZATION_SIGNING_KEY = secrets.token_bytes(32)
 _BROKER_INJECTION_SEAL = object()
 _AUTHORIZATION_CONSUMPTION_LOCK = threading.Lock()
 _CONSUMED_AUTHORIZATIONS: set[str] = set()
+_CONFIRMATION_CHANNEL_LOCK = threading.Lock()
+_CONFIRMATION_CHANNELS: dict[str, ConfirmationChannelFactory] = {}
+
+
+def _ensure_default_channel() -> None:
+    if DEFAULT_CONFIRMATION_CHANNEL not in _CONFIRMATION_CHANNELS:
+        _CONFIRMATION_CHANNELS[DEFAULT_CONFIRMATION_CHANNEL] = default_terminal_reader
+
+
+def allowed_confirmation_channels() -> frozenset[str]:
+    """Return broker-registered confirmation channels (strictly controlling_terminal by default)."""
+    with _CONFIRMATION_CHANNEL_LOCK:
+        _ensure_default_channel()
+        return frozenset(_CONFIRMATION_CHANNELS)
+
+
+def is_allowed_confirmation_channel(channel: str) -> bool:
+    """Return True only when *channel* is registered in the broker allowlist."""
+    if not isinstance(channel, str) or not channel.strip():
+        return False
+    return channel in allowed_confirmation_channels()
+
+
+def register_confirmation_channel(
+    channel: str,
+    reader_factory: ConfirmationChannelFactory,
+) -> None:
+    """Register an authenticated non-terminal confirmation channel with the broker."""
+    if not isinstance(channel, str) or not _CHANNEL_NAME_RE.fullmatch(channel):
+        raise ValueError(
+            "confirmation channel must match ^[a-z][a-z0-9_.-]{0,63}$"
+        )
+    if channel == DEFAULT_CONFIRMATION_CHANNEL:
+        raise ValueError("cannot override controlling_terminal confirmation channel")
+    if not callable(reader_factory):
+        raise TypeError("confirmation channel reader_factory must be callable")
+    with _CONFIRMATION_CHANNEL_LOCK:
+        _ensure_default_channel()
+        _CONFIRMATION_CHANNELS[channel] = reader_factory
+
+
+def unregister_confirmation_channel(channel: str) -> bool:
+    """Remove a previously registered non-terminal confirmation channel."""
+    if channel == DEFAULT_CONFIRMATION_CHANNEL:
+        raise ValueError("cannot unregister controlling_terminal confirmation channel")
+    with _CONFIRMATION_CHANNEL_LOCK:
+        _ensure_default_channel()
+        return _CONFIRMATION_CHANNELS.pop(channel, None) is not None
+
+
+def reset_confirmation_channels() -> None:
+    """Reset confirmation channels strictly back to ``{'controlling_terminal'}``."""
+    with _CONFIRMATION_CHANNEL_LOCK:
+        _CONFIRMATION_CHANNELS.clear()
+        _CONFIRMATION_CHANNELS[DEFAULT_CONFIRMATION_CHANNEL] = default_terminal_reader
+
+
+def resolve_confirmation_channel_reader(channel: str) -> TtyReader:
+    """Return a reader for a broker-registered confirmation channel or fail closed."""
+    with _CONFIRMATION_CHANNEL_LOCK:
+        _ensure_default_channel()
+        factory = _CONFIRMATION_CHANNELS.get(channel)
+    if factory is None:
+        raise ValueError(f"confirmation channel {channel!r} is not registered")
+    reader = factory()
+    if not callable(reader):
+        raise TypeError(f"confirmation channel {channel!r} did not return a callable reader")
+    return reader
 
 
 def decision_scope(surface: str, decision: str, subject: str) -> str:
@@ -139,15 +212,23 @@ class HumanAuthorization:
         object.__setattr__(self, "_signature", _signature)
 
 
-def is_human_authorization(value: Any, *, scope: str) -> bool:
+def is_human_authorization(
+    value: Any,
+    *,
+    scope: str,
+    allowed_channels: Iterable[str] | None = None,
+) -> bool:
     """Return whether ``value`` is a broker-minted authorization capability."""
+    permitted = allowed_confirmation_channels()
+    if allowed_channels is not None:
+        permitted = permitted & frozenset(allowed_channels)
 
     return (
         isinstance(value, HumanAuthorization)
         and getattr(value, "_seal", None) is _AUTHORIZATION_SEAL
         and value.identity.authenticated
         and bool(value.identity.subject.strip())
-        and value.confirmed_via == "controlling_terminal"
+        and value.confirmed_via in permitted
         and value.scope == scope
         and value.process_id == os.getpid()
         and bool(value.nonce)
@@ -164,7 +245,12 @@ def is_human_authorization(value: Any, *, scope: str) -> bool:
     )
 
 
-def consume_human_authorization(value: Any, *, scope: str) -> bool:
+def consume_human_authorization(
+    value: Any,
+    *,
+    scope: str,
+    allowed_channels: Iterable[str] | None = None,
+) -> bool:
     """Validate and consume a capability exactly once in this process.
 
     Capabilities are bound to the minting process, and holding consumed
@@ -172,7 +258,7 @@ def consume_human_authorization(value: Any, *, scope: str) -> bool:
     another wrapper object. Persistent store/record scoping independently
     prevents a capability from authorizing a different decision.
     """
-    if not is_human_authorization(value, scope=scope):
+    if not is_human_authorization(value, scope=scope, allowed_channels=allowed_channels):
         return False
     key = value.nonce
     with _AUTHORIZATION_CONSUMPTION_LOCK:
@@ -387,11 +473,12 @@ default_tty_reader = default_terminal_reader
 
 
 class HumanDecisionBroker:
-    """Collect terminal input and mint store-verifiable capabilities."""
+    """Collect confirmation input and mint store-verifiable capabilities."""
 
     def __init__(
         self,
         *,
+        channel: str = DEFAULT_CONFIRMATION_CHANNEL,
         _reader: TtyReader | None = None,
         _identity_provider: Callable[[], HumanIdentity] | None = None,
         _injection_seal: object | None = None,
@@ -400,10 +487,19 @@ class HumanDecisionBroker:
             _injection_seal is not _BROKER_INJECTION_SEAL
         ):
             raise TypeError("custom broker backends are private test seams")
-        self._reader = _reader or default_terminal_reader()
+        if not is_allowed_confirmation_channel(channel):
+            raise ValueError(f"confirmation channel {channel!r} is not registered")
+        self._channel = channel
+        self._reader = _reader or resolve_confirmation_channel_reader(channel)
         self._identity_provider = _identity_provider or os_identity
 
+    @property
+    def channel(self) -> str:
+        return self._channel
+
     def _authorization(self, scope: str) -> HumanAuthorization | None:
+        if not is_allowed_confirmation_channel(self._channel):
+            return None
         identity = self._identity_provider()
         if not identity.authenticated or not identity.subject.strip():
             return None
@@ -411,7 +507,7 @@ class HumanDecisionBroker:
         nonce = secrets.token_hex(32)
         signature = _authorization_signature(
             identity=identity,
-            confirmed_via="controlling_terminal",
+            confirmed_via=self._channel,
             scope=scope,
             process_id=process_id,
             nonce=nonce,
@@ -419,7 +515,7 @@ class HumanDecisionBroker:
         return HumanAuthorization(
             _seal=_AUTHORIZATION_SEAL,
             identity=identity,
-            confirmed_via="controlling_terminal",
+            confirmed_via=self._channel,
             scope=scope,
             process_id=process_id,
             nonce=nonce,
@@ -429,7 +525,7 @@ class HumanDecisionBroker:
     def confirm_token(
         self, token: str, prompt: str, *, scope: str
     ) -> HumanAuthorization | None:
-        """Mint a capability only after the terminal re-types ``token``."""
+        """Mint a capability only after the confirmation channel re-types ``token``."""
 
         response = self._reader(prompt)
         if response is None or response.strip() != token:
@@ -458,13 +554,15 @@ def _broker_for_reader(
     reader: TtyReader | None,
     *,
     identity_provider: Callable[[], HumanIdentity] | None = None,
+    channel: str = DEFAULT_CONFIRMATION_CHANNEL,
 ) -> HumanDecisionBroker:
     """Private injection seam used by CLI unit tests."""
 
     if reader is None and identity_provider is None:
-        return HumanDecisionBroker()
+        return HumanDecisionBroker(channel=channel)
     return HumanDecisionBroker(
-        _reader=reader or default_terminal_reader(),
+        channel=channel,
+        _reader=reader or resolve_confirmation_channel_reader(channel),
         _identity_provider=identity_provider,
         _injection_seal=_BROKER_INJECTION_SEAL,
     )
