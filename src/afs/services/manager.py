@@ -124,6 +124,15 @@ class ServiceManager:
                 pid = None
                 state = ServiceState.STOPPED
 
+        # An installed OS unit (systemd/launchd) runs without our state file;
+        # ask the service manager so health doesn't report it as stopped.
+        if state != ServiceState.RUNNING and unit_path.exists():
+            try:
+                if self._adapter.system_status(definition, unit_path).get("active"):
+                    state = ServiceState.RUNNING
+            except (OSError, subprocess.SubprocessError):
+                pass
+
         # Special handling for docker-based services
         if name == "openwebui":
             state = self._check_docker_service("afs-chat-simple") or self._check_docker_service(

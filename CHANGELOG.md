@@ -75,6 +75,10 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
 - The test suite isolates the agent registry (`AFS_AGENT_REGISTRY_PATH` per
   test), so running tests no longer leaves fake entries in
   `~/.afs/agent_registry.json`.
+- `afs services status` and the `afs health` maintenance line report a service
+  that runs under an installed systemd/launchd unit as running; only processes
+  started by `afs services start` used to count, so active units showed
+  `stopped`.
 
 ### Added (earlier)
 
