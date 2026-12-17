@@ -375,7 +375,7 @@ class ModelGenerator(BaseGenerator):
         self,
         config: ModelGeneratorConfig,
         discriminator: Any | None = None,
-        validator: AsarValidator | None = None,
+        validator: Any | None = None,
         scorer: QualityScorer | None = None,
     ):
         super().__init__(name="ModelGenerator", domain=config.domain)
