@@ -4,11 +4,39 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Literal
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 DEFAULT_MMAP_BYTES = 67_108_864
+
+
+def set_wal_mode(
+    connection: sqlite3.Connection,
+    *,
+    timeout_seconds: float = DEFAULT_BUSY_TIMEOUT_MS / 1000.0,
+) -> None:
+    """Run ``PRAGMA journal_mode=WAL``, retrying while the database is locked.
+
+    Switching to WAL needs an exclusive lock, and SQLite can return
+    SQLITE_BUSY for it without consulting ``busy_timeout``.  Two connections
+    initialising a fresh database at once can then fail with "database is
+    locked".  WAL mode persists once any connection sets it, so a short
+    bounded retry is enough.  Other errors, and a lock that outlasts
+    ``timeout_seconds``, are raised unchanged.
+    """
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    delay = 0.005
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL").fetchone()
+            return
+        except sqlite3.OperationalError as exc:
+            if "database is locked" not in str(exc) or time.monotonic() >= deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.1)
 
 
 def open_sqlite(
@@ -75,7 +103,7 @@ def open_sqlite(
         connection.execute(f"PRAGMA busy_timeout={timeout_ms}")
         if not read_only:
             if enable_wal:
-                connection.execute("PRAGMA journal_mode=WAL").fetchone()
+                set_wal_mode(connection, timeout_seconds=timeout_ms / 1000.0)
             connection.execute("PRAGMA synchronous=NORMAL")
         if foreign_keys:
             connection.execute("PRAGMA foreign_keys=ON")
