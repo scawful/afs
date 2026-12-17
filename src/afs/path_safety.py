@@ -26,11 +26,14 @@ def lexical_absolute(path: Path) -> Path:
     ``C:foo`` are expanded via ``abspath``.
     """
 
-    expanded = path.expanduser()
-    text = os.fspath(expanded)
-    if os.name == "nt":
-        text = _normalize_windows_path_text(text)
-    return Path(os.path.abspath(text))
+    try:
+        expanded = path.expanduser()
+        text = os.fspath(expanded)
+        if os.name == "nt":
+            text = _normalize_windows_path_text(text)
+        return Path(os.path.abspath(text))
+    except OSError:
+        return path
 
 
 def is_linklike(path_stat: os.stat_result) -> bool:
@@ -83,7 +86,7 @@ def assert_no_linklike_components(
         current /= part
         try:
             path_stat = os.lstat(current)
-        except FileNotFoundError:
+        except OSError:
             if allow_missing:
                 continue
             raise

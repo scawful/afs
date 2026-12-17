@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from .runtime_paths import _safe_resolve, safe_cwd
 from .schema import AFSConfig
 
 
@@ -25,17 +26,25 @@ def _context_authorizes_path(context_root: Path, path: Path) -> bool:
 
 def find_root(start_dir: Path | None = None) -> Path | None:
     """Find a .context directory by walking upward."""
-    if start_dir is None:
-        start_dir = Path.cwd()
-    current = start_dir.resolve()
-    for parent in [current, *current.parents]:
-        candidate = parent / ".context"
-        if candidate.exists() and candidate.is_dir():
-            if _context_authorizes_path(candidate, current):
-                return candidate
-            continue
-        if (parent / "afs.toml").exists():
-            return parent / ".context"
+    try:
+        current = _safe_resolve(start_dir) if start_dir is not None else _safe_resolve(safe_cwd())
+    except OSError:
+        return None
+
+    try:
+        for parent in [current, *current.parents]:
+            try:
+                candidate = parent / ".context"
+                if candidate.exists() and candidate.is_dir():
+                    if _context_authorizes_path(candidate, current):
+                        return candidate
+                    continue
+                if (parent / "afs.toml").exists():
+                    return parent / ".context"
+            except OSError:
+                continue
+    except OSError:
+        pass
     return None
 
 
@@ -70,34 +79,46 @@ def find_existing_root(start_dir: Path | None = None) -> Path | None:
     home context or one that also covers the main checkout (for example
     ``~/src/.context``).
     """
-    if start_dir is None:
-        start_dir = Path.cwd()
-    current = start_dir.resolve()
+    try:
+        current = _safe_resolve(start_dir) if start_dir is not None else _safe_resolve(safe_cwd())
+    except OSError:
+        return None
+
     main_root: Path | None = None
     found: Path | None = None
-    for parent in [current, *current.parents]:
-        candidate = parent / ".context"
-        if candidate.exists() and candidate.is_dir():
-            # A central v2 root (commonly ~/.context) is not inherited merely
-            # because a checkout lives below its parent directory.  Only a
-            # registered project may resolve it.
-            if _context_authorizes_path(candidate, current):
-                found = candidate
-                break
-        if main_root is None and (parent / ".git").is_file():
-            main_root = worktree_main_root(parent / ".git")
+    try:
+        for parent in [current, *current.parents]:
+            try:
+                candidate = parent / ".context"
+                if candidate.exists() and candidate.is_dir():
+                    # A central v2 root (commonly ~/.context) is not inherited merely
+                    # because a checkout lives below its parent directory.  Only a
+                    # registered project may resolve it.
+                    if _context_authorizes_path(candidate, current):
+                        found = candidate
+                        break
+                if main_root is None and (parent / ".git").is_file():
+                    main_root = worktree_main_root(parent / ".git")
+            except OSError:
+                continue
+    except OSError:
+        pass
     if main_root is None:
         return found
-    main_root = main_root.resolve()
+    main_root = _safe_resolve(main_root)
+    home_resolved = _safe_resolve(Path.home())
     if (
         found is not None
         and not main_root.is_relative_to(found.parent)
-        and found.parent != Path.home().resolve()
+        and found.parent != home_resolved
     ):
         return found
-    main_context = main_root / ".context"
-    if main_context.is_dir() and _context_authorizes_path(main_context, current):
-        return main_context
+    try:
+        main_context = main_root / ".context"
+        if main_context.is_dir() and _context_authorizes_path(main_context, current):
+            return main_context
+    except OSError:
+        pass
     return found
 
 
@@ -105,9 +126,9 @@ def resolve_context_root(config: AFSConfig | None, linked_root: Path | None) -> 
     """Resolve the active context root for this machine."""
     env_root = os.environ.get("AFS_CONTEXT_ROOT")
     if env_root:
-        return Path(env_root).expanduser().resolve()
+        return _safe_resolve(Path(env_root))
     if linked_root:
-        return linked_root.resolve()
+        return _safe_resolve(linked_root)
     if config:
         return config.general.context_root
-    return (Path.home() / ".context").resolve()
+    return _safe_resolve(Path.home() / ".context")

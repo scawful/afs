@@ -314,6 +314,7 @@ def test_layout_commands_do_not_write_cli_history(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.delenv("AFS_NO_CLI_HISTORY", raising=False)
     source = _legacy_context(tmp_path)
     calls: list[tuple[list[str], int]] = []
     monkeypatch.setattr(

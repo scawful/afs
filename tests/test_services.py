@@ -3,6 +3,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from afs.schema import (
     AFSConfig,
     DirectoryConfig,
@@ -247,3 +249,42 @@ def test_service_system_status_reports_unit_state(tmp_path: Path, monkeypatch) -
     assert payload["unit_path"] == str(unit_path)
     assert any("is-active" in " ".join(cmd) for cmd in calls)
     assert any("is-enabled" in " ".join(cmd) for cmd in calls)
+
+
+@pytest.mark.parametrize(("is_active", "expected"), [("active", "running"), ("inactive", "stopped")])
+def test_service_status_reads_installed_unit_state(
+    tmp_path: Path, monkeypatch, is_active: str, expected: str
+) -> None:
+    """A unit started by systemd has no AFS state file; status must still see it."""
+    manager = ServiceManager(
+        config=AFSConfig(),
+        platform_name="linux",
+        service_root=tmp_path / "services",
+    )
+    manager.install("agent-supervisor")
+
+    def _fake_run(cmd, check=False, capture_output=True, text=True):
+        if "is-active" in cmd:
+            code = 0 if is_active == "active" else 3
+            return subprocess.CompletedProcess(cmd, code, stdout=f"{is_active}\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="enabled\n", stderr="")
+
+    monkeypatch.setattr("afs.services.adapters.systemd.subprocess.run", _fake_run)
+
+    assert manager.status("agent-supervisor").state.value == expected
+
+
+def test_service_status_survives_missing_service_manager(tmp_path: Path, monkeypatch) -> None:
+    manager = ServiceManager(
+        config=AFSConfig(),
+        platform_name="linux",
+        service_root=tmp_path / "services",
+    )
+    manager.install("agent-supervisor")
+
+    def _no_systemctl(*_args, **_kwargs):
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr("afs.services.adapters.systemd.subprocess.run", _no_systemctl)
+
+    assert manager.status("agent-supervisor").state.value == "stopped"

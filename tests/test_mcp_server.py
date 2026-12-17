@@ -308,6 +308,7 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
     monkeypatch.delenv("AFS_TOOL_PROFILE", raising=False)
     monkeypatch.delenv(MCP_TOOL_CATALOG_ENV, raising=False)
     monkeypatch.setenv(MCP_TOOL_NAME_STYLE_ENV, "claude")
+    monkeypatch.chdir(tmp_path)
     manager = _make_manager(tmp_path)
     registry = build_mcp_registry(manager)
 
@@ -338,8 +339,17 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
         "handoff_read",
         "handoff_list",
         "handoff_ack",
+        "handoff_agree",
         "approvals_list",
         "task_list",
+        "coord_status",
+        "claim_acquire",
+        "claim_release",
+        "claim_list",
+        "work_ready",
+        "work_claim",
+        "work_update",
+        "afs_discover",
     }
     assert all(re.fullmatch(r"^[a-zA-Z0-9_-]{1,64}$", name) for name in names)
 
@@ -350,7 +360,9 @@ def test_claude_tool_name_style_lists_safe_aliases_and_accepts_calls(
             "method": "tools/call",
             "params": {
                 "name": "context_status",
-                "arguments": {},
+                "arguments": {
+                    "context_path": str(manager.config.general.context_root),
+                },
             },
         },
         manager,
@@ -370,6 +382,7 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
     monkeypatch.delenv("AFS_TOOL_PROFILE", raising=False)
     monkeypatch.delenv(MCP_TOOL_CATALOG_ENV, raising=False)
     monkeypatch.setenv(MCP_TOOL_NAME_STYLE_ENV, "claude")
+    monkeypatch.chdir(tmp_path)
     manager = _make_manager(tmp_path)
     registry = build_mcp_registry(manager)
     registry.add_tool(
@@ -399,7 +412,11 @@ def test_hidden_extension_cannot_steal_core_safe_alias(
             "method": "tools/call",
             "params": {
                 "name": "messages_send",
-                "arguments": {"from": "codex", "text": "alias stays on core"},
+                "arguments": {
+                    "context_path": str(manager.config.general.context_root),
+                    "from": "codex",
+                    "text": "alias stays on core",
+                },
             },
         },
         manager,
@@ -438,10 +455,15 @@ def test_tools_list_can_expose_full_catalog(tmp_path: Path, monkeypatch) -> None
         "work.approvals.request",
         "events.analytics",
         "events.replay",
-        "hivemind.reap",
+        "messages.clean",
     }.issubset(names)
     assert PREFERRED_FILE_TOOLS.issubset(names)
-    assert COMPATIBILITY_FILE_TOOL_ALIASES.issubset(names)
+    # Deprecated compatibility aliases stay hidden in tools/list, yet remain callable.
+    assert not COMPATIBILITY_FILE_TOOL_ALIASES.intersection(names)
+    assert not {"hivemind.send", "hivemind.read", "hivemind.reap"}.intersection(names)
+    registered = set(build_mcp_registry(manager).tools)
+    assert COMPATIBILITY_FILE_TOOL_ALIASES.issubset(registered)
+    assert {"hivemind.send", "hivemind.read", "hivemind.reap"}.issubset(registered)
 
 
 # Preferred file tool surface: daily agent-facing behavior should exercise
@@ -2474,9 +2496,10 @@ def test_context_query_tool_errors_when_no_existing_context(tmp_path: Path) -> N
         manager,
     )
     assert query_response is not None
-    assert "error" in query_response
-    assert str(project_path) in query_response["error"]["message"]
-    assert "context.ensure" in query_response["error"]["message"]
+    assert query_response["result"]["isError"] is True
+    message = query_response["result"]["content"][0]["text"]
+    assert str(project_path) in message
+    assert "context.ensure" in message
 
 
 def test_context_status_and_diff_tools(tmp_path: Path, monkeypatch) -> None:
@@ -5884,7 +5907,8 @@ def test_skill_read_rejects_symlink_swap_after_containment(
     )
     response = _call_tool(_make_manager(tmp_path), "skill.read", {"name": "safe"})
 
-    assert "error" in response
+    assert response is not None
+    assert response["result"]["isError"] is True
     assert "SECRET_OUTSIDE_ROOT" not in json.dumps(response)
 
 

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .agent_registry import AGENT_NAME_ENV
 from .codebase_explorer import (
     build_codebase_summary,
     build_scoped_codebase_summary,
@@ -371,6 +373,19 @@ def collect_context_diff(
             item_limit,
         )
     return trimmed
+
+
+def resolve_bootstrap_agent_name(explicit: str | None) -> str:
+    """Pick the bootstrap agent: ``--agent-name``, then ``$AFS_AGENT_NAME``, then ``cli``.
+
+    The name decides whose messages and handoffs the packet shows, so a harness
+    can export ``AFS_AGENT_NAME`` once instead of passing the flag every time.
+    """
+    for candidate in (explicit, os.environ.get(AGENT_NAME_ENV)):
+        name = (candidate or "").strip()
+        if name:
+            return name
+    return "cli"
 
 
 def build_session_bootstrap(

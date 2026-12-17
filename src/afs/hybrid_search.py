@@ -43,6 +43,7 @@ from .index_storage import (
 )
 from .path_safety import assert_no_linklike_components, lexical_absolute
 from .sensitivity import SensitivityRuleSet, is_default_index_excluded
+from .sqlite_store import open_sqlite
 
 HYBRID_INDEX_VERSION = 1
 RRF_K = 60
@@ -613,8 +614,9 @@ class HybridSearchEngine:
         collection = _collection_from_hybrid_metadata(metadata)
 
         database_path = self.database_path
-        with closing(sqlite3.connect(database_path)) as connection:
-            connection.row_factory = sqlite3.Row
+        with closing(
+            open_sqlite(database_path, read_only=True, immutable_if_no_wal=True)
+        ) as connection:
             documents = _load_scoped_documents(connection, allowed_scopes)
             by_id = {document.doc_id: document for document in documents}
             ranks: dict[str, list[tuple[str, float]]] = {}
@@ -769,7 +771,7 @@ class HybridSearchEngine:
         )
         try:
             database_path = self._safe_database_bundle(database_path)
-            with closing(sqlite3.connect(database_path)) as connection, connection:
+            with closing(open_sqlite(database_path, enable_wal=True)) as connection, connection:
                 connection.execute("PRAGMA synchronous=FULL")
                 _create_schema(connection)
                 for document in documents:

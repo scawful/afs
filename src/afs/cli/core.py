@@ -19,6 +19,7 @@ from ..event_log import read_agent_events
 from ..history import query_events
 from ..memory_consolidation import consolidate_history_to_memory
 from ..models import MountType
+from ..runtime_paths import _safe_resolve, safe_cwd
 from ._utils import (
     build_config,
     ensure_context_root,
@@ -45,19 +46,19 @@ def _load_service_manager(args: argparse.Namespace):
     from ..services import ServiceManager
 
     explicit_config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     config, config_path = load_runtime_config_model(
         config_path=explicit_config_path,
         merge_user=True,
-        start_dir=Path.cwd(),
+        start_dir=safe_cwd(),
     )
     return ServiceManager(config=config, config_path=config_path)
 
 
 def _resolve_command_context(args: argparse.Namespace) -> Path:
     config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     if not hasattr(args, "path"):
         args.path = None
@@ -77,12 +78,12 @@ def _load_manager_context_and_config_path(
 
     requested_path = getattr(args, "path", None)
     start_dir = (
-        Path(requested_path).expanduser().resolve()
+        _safe_resolve(Path(requested_path))
         if isinstance(requested_path, str) and requested_path.strip()
-        else Path.cwd()
+        else safe_cwd()
     )
     explicit_config_path = (
-        Path(args.config).expanduser().resolve() if getattr(args, "config", None) else None
+        _safe_resolve(Path(args.config)) if getattr(args, "config", None) else None
     )
     config, resolved_config_path = load_runtime_config_model(
         config_path=explicit_config_path,
@@ -103,7 +104,22 @@ def _load_manager_context_and_config_path(
 def init_command(args: argparse.Namespace) -> int:
     """Initialize AFS context/root."""
     from ..config import load_config_model
+    from ..profiles import (
+        WORK_LITE_ENV_DEFAULTS,
+        WORK_LITE_PROFILE_NAME,
+        apply_work_lite_preset,
+    )
+    from ..runtime_paths import default_config_root, default_workspace_root
     from ..schema import GeneralConfig
+
+    profile_arg = str(getattr(args, "profile", None) or "").strip()
+    if profile_arg and profile_arg != WORK_LITE_PROFILE_NAME:
+        print(
+            f"unknown init profile {profile_arg!r}; supported: {WORK_LITE_PROFILE_NAME}",
+            file=sys.stderr,
+        )
+        return 2
+    is_work_lite = profile_arg == WORK_LITE_PROFILE_NAME
 
     config_path: Path | None = Path(args.config) if args.config else Path.cwd() / "afs.toml"
     if args.no_config:
@@ -124,7 +140,12 @@ def init_command(args: argparse.Namespace) -> int:
     else:
         context_root = GeneralConfig().context_root
 
-    ensure_context_root(context_root)
+    if is_work_lite:
+        from ..context_layout import scaffold_v2
+
+        scaffold_v2(context_root)
+    else:
+        ensure_context_root(context_root)
 
     if args.link_context:
         link_path = (workspace_path or Path.cwd()).resolve() / ".context"
@@ -136,10 +157,32 @@ def init_command(args: argparse.Namespace) -> int:
             print(f"Config exists, not modified: {config_path}")
         else:
             config = build_config(context_root, workspace_path, args.workspace_name)
+            if is_work_lite:
+                apply_work_lite_preset(config)
             write_config(config_path, config)
             print(f"Wrote config: {config_path}")
 
     print(f"Context root: {context_root}")
+    if is_work_lite:
+        import shlex
+
+        config_home = (
+            config_path.expanduser().resolve().parent
+            if config_path is not None
+            else default_config_root()
+        )
+        workspace_root = (
+            workspace_path.expanduser().resolve()
+            if workspace_path is not None
+            else default_workspace_root()
+        )
+        print()
+        print("Shell exports (work-lite):")
+        print(f"export AFS_CONFIG_HOME={shlex.quote(str(config_home))}")
+        print(f"export AFS_CONTEXT_ROOT={shlex.quote(str(context_root))}")
+        print(f"export AFS_WORKSPACE_ROOT={shlex.quote(str(workspace_root))}")
+        for key, value in WORK_LITE_ENV_DEFAULTS:
+            print(f"export {key}={shlex.quote(value)}")
     print()
     print(_hint("Next steps:"))
     print(_hint("  afs status                      # verify context health"))
@@ -853,10 +896,38 @@ def _task_queue(args: argparse.Namespace):
 
 
 def tasks_create_command(args: argparse.Namespace) -> int:
+    dependencies: list[dict[str, str]] = []
+    for target in getattr(args, "blocks", None) or ():
+        dependencies.append({"type": "blocks", "target": str(target)})
+    for target in getattr(args, "parent", None) or ():
+        dependencies.append({"type": "parent-child", "target": str(target)})
+    for target in getattr(args, "related", None) or ():
+        dependencies.append({"type": "related", "target": str(target)})
+    for target in getattr(args, "discovered_from", None) or ():
+        dependencies.append({"type": "discovered-from", "target": str(target)})
     task = _task_queue(args).create(
-        args.title.strip(), created_by=args.created_by, priority=args.priority, due=args.due
+        args.title.strip(),
+        created_by=args.created_by,
+        priority=args.priority,
+        due=args.due,
+        dependencies=dependencies or None,
     )
     print(json.dumps(task.to_dict(), indent=2) if args.json else f"created: {task.id} {task.title}")
+    return 0
+
+
+def tasks_ready_command(args: argparse.Namespace) -> int:
+    """List pending tasks with no unfinished ``blocks`` deps and no active claim."""
+    tasks = _task_queue(args).ready()
+    if args.json:
+        print(json.dumps([t.to_dict() for t in tasks], indent=2))
+        return 0
+    if not tasks:
+        print("no ready tasks")
+        return 0
+    for task in tasks:
+        due = f"\tdue {task.due}" if task.due else ""
+        print(f"{task.id}\t[ready]\tp{task.priority}\t{task.title}{due}")
     return 0
 
 
@@ -1152,6 +1223,7 @@ def session_bootstrap_command(args: argparse.Namespace) -> int:
     from ..session_bootstrap import (
         build_session_bootstrap,
         render_session_bootstrap,
+        resolve_bootstrap_agent_name,
         run_engage_prediction,
         write_session_bootstrap_artifacts,
     )
@@ -1172,7 +1244,7 @@ def session_bootstrap_command(args: argparse.Namespace) -> int:
         project_path=project_path,
         task_limit=args.task_limit,
         message_limit=args.message_limit,
-        agent_name=getattr(args, "agent_name", "cli") or "cli",
+        agent_name=resolve_bootstrap_agent_name(getattr(args, "agent_name", None)),
         record_event=not args.no_write_artifacts,
         skills_prompt=str(getattr(args, "skills_prompt", "") or ""),
         skills_top_k=int(getattr(args, "skills_top_k", 5) or 0),
@@ -1206,7 +1278,7 @@ def session_context_command(args: argparse.Namespace) -> int:
 
     manager, context_path, _config_path = _load_manager_context_and_config_path(args)
     project_path = (
-        Path(args.path).expanduser().resolve()
+        _safe_resolve(Path(args.path))
         if isinstance(getattr(args, "path", None), str) and args.path.strip()
         else None
     )
@@ -2324,6 +2396,10 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     init_parser.add_argument(
         "--link-context", action="store_true", help="Symlink .context to context root."
     )
+    init_parser.add_argument(
+        "--profile",
+        help="Optional profile preset (e.g. work-lite for fail-closed v2 defaults).",
+    )
     init_parser.set_defaults(func=init_command)
 
     # plugins
@@ -2505,14 +2581,52 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     tasks_ls.add_argument("--json", action="store_true", help="Output JSON.")
     tasks_ls.set_defaults(func=tasks_list_command)
 
-    tasks_create = tasks_sub.add_parser("create", help="Record a task in the current scope.")
+    tasks_create = tasks_sub.add_parser(
+        "create", aliases=("add",), help="Record a task in the current scope."
+    )
     add_context_args(tasks_create)
     tasks_create.add_argument("title")
     tasks_create.add_argument("--created-by", default="")
     tasks_create.add_argument("--priority", type=int, choices=range(1, 11), default=5)
     tasks_create.add_argument("--due", type=date.fromisoformat, help="Due date (YYYY-MM-DD).")
+    tasks_create.add_argument(
+        "--blocks",
+        action="append",
+        default=[],
+        metavar="TASK_ID",
+        help="Task ID that blocks this task until done (repeatable).",
+    )
+    tasks_create.add_argument(
+        "--parent",
+        action="append",
+        default=[],
+        metavar="TASK_ID",
+        help="Parent task ID (parent-child edge; repeatable).",
+    )
+    tasks_create.add_argument(
+        "--related",
+        action="append",
+        default=[],
+        metavar="TASK_ID",
+        help="Related task ID (repeatable).",
+    )
+    tasks_create.add_argument(
+        "--discovered-from",
+        action="append",
+        default=[],
+        dest="discovered_from",
+        metavar="TASK_ID",
+        help="Originating task ID (discovered-from edge; repeatable).",
+    )
     tasks_create.add_argument("--json", action="store_true", help="Output JSON.")
     tasks_create.set_defaults(func=tasks_create_command)
+
+    tasks_ready = tasks_sub.add_parser(
+        "ready", help="List pending, unblocked, unclaimed tasks."
+    )
+    add_context_args(tasks_ready)
+    tasks_ready.add_argument("--json", action="store_true", help="Output JSON.")
+    tasks_ready.set_defaults(func=tasks_ready_command)
 
     tasks_complete = tasks_sub.add_parser("complete", help="Complete a task in the current scope.")
     add_context_args(tasks_complete)
@@ -2611,7 +2725,10 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     session_bootstrap.add_argument(
         "--agent-name",
-        help="Agent name for registration (default: cli).",
+        help=(
+            "Agent whose messages and handoffs to show (default: $AFS_AGENT_NAME, else cli). "
+            "A bare name such as 'reviewer' also receives mail sent to 'reviewer-<id>'."
+        ),
     )
     session_bootstrap.add_argument(
         "--skills-prompt",

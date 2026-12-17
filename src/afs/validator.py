@@ -10,6 +10,10 @@ from .mapping import resolve_directory_map
 from .models import OPTIONAL_MOUNT_TYPES, MountType, ProjectMetadata
 from .schema import DirectoryConfig
 
+# Retired roles and the directory that took over. Agent mail moved from
+# ``hivemind/`` to ``messages/``; a context that has either satisfies the role.
+RETIRED_ROLE_SUCCESSORS: dict[MountType, str] = {MountType.HIVEMIND: "messages"}
+
 
 class AFSValidator:
     def __init__(
@@ -33,14 +37,19 @@ class AFSValidator:
             afs_directories=self._afs_directories,
             metadata=metadata,
         )
-        required_dirs = [
-            directory_map.get(mt, mt.value)
-            for mt in MountType
-            if mt not in OPTIONAL_MOUNT_TYPES
-        ]
         status: dict[str, Any] = {"valid": True, "missing": [], "errors": []}
 
-        for directory in required_dirs:
+        for mount_type in MountType:
+            if mount_type in OPTIONAL_MOUNT_TYPES:
+                continue
+            directory = directory_map.get(mount_type, mount_type.value)
+            successor = RETIRED_ROLE_SUCCESSORS.get(mount_type)
+            if successor and directory == mount_type.value:
+                # A retired role under its default name: the successor directory
+                # counts, and is what we ask for when neither exists.
+                if (self.root / directory).is_dir():
+                    continue
+                directory = successor
             if not (self.root / directory).is_dir():
                 status["valid"] = False
                 status["missing"].append(directory)

@@ -16,8 +16,13 @@ from .agent_scope import assert_mount_allowed
 from .agents.guardrails import file_lock
 from .context_paths import resolve_mount_root
 from .models import MountType
+from .state_machines import (
+    AGENT_JOB_TRANSITIONS,
+    AgentJobStatus,
+    validate_transition,
+)
 
-JOB_STATES = ("queue", "running", "done", "failed", "archived")
+JOB_STATES = tuple(status.value for status in AgentJobStatus)
 _WINDOWS_DURABILITY = os.name == "nt"
 _WINDOWS_PATHS = os.name == "nt"
 _JOB_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
@@ -225,6 +230,7 @@ class AgentJobQueue:
         self._context_path = context_path.expanduser().resolve()
         self._items_root = resolve_mount_root(context_path, MountType.ITEMS)
         self._root = self._items_root / "agent_jobs"
+        self._durable_ready = False
 
     def _state_root(self, state: str) -> Path:
         if state not in JOB_STATES:
@@ -278,6 +284,19 @@ class AgentJobQueue:
 
     def _ensure_durable(self) -> None:
         """Create and persist the hierarchy used by a durable publication."""
+        if self._durable_ready:
+            self._assert_queue_directory(self._root)
+            if self._root.is_dir():
+                all_ready = True
+                for state in JOB_STATES:
+                    state_root = self._state_root(state)
+                    self._assert_queue_directory(state_root)
+                    if not state_root.is_dir():
+                        all_ready = False
+                        break
+                if all_ready:
+                    return
+            self._durable_ready = False
         # ``context_root`` itself may not exist yet (the queue historically
         # created the complete mount hierarchy). Anchor durability at its
         # existing parent so first use can still create and sync the context
@@ -299,6 +318,7 @@ class AgentJobQueue:
             self._assert_queue_directory(state_root)
             _mkdir_durable(state_root, durable_base=durable_base)
             self._assert_queue_directory(state_root)
+        self._durable_ready = True
 
     def _write(self, job: AgentJob, *, durable_publish: bool = False) -> Path:
         if durable_publish:
@@ -513,8 +533,20 @@ class AgentJobQueue:
         job = self._get_unlocked(job_id)
         if job is None:
             raise FileNotFoundError(f"Agent job not found: {job_id}")
+        validate_transition(
+            job.status,
+            status,
+            AGENT_JOB_TRANSITIONS,
+            entity="agent job",
+            allow_same=True,
+        )
+        previous_status = job.status
         old_path = self._path(job.status, job.id)
         job.status = status
+        if status == AgentJobStatus.QUEUE and previous_status != AgentJobStatus.QUEUE:
+            job.assigned_to = ""
+            job.result = ""
+            job.run_id = ""
         if assigned_to:
             job.assigned_to = assigned_to
         if result:

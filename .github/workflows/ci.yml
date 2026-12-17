@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [ main, development, features ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     name: Run Tests
@@ -101,7 +105,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Run macos-latest on pull requests and pushes to main to avoid
+        # duplicate macOS runs when pushing to branches with an open PR.
+        os: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && fromJSON('["macos-latest", "windows-latest"]') || fromJSON('["windows-latest"]') }}
 
     steps:
     - uses: actions/checkout@v7.0.0

@@ -20,6 +20,7 @@ from .context_paths import resolve_mount_root
 from .models import MountType
 from .path_safety import assert_no_linklike_components
 from .schema import AFSConfig
+from .sqlite_store import open_sqlite
 
 DEFAULT_DB_FILENAME = "work_assistant.sqlite3"
 COMMUNICATION_PREFLIGHT_STEPS = (
@@ -286,13 +287,16 @@ class WorkAssistantStore:
         self._ensure_schema()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, enable_wal: bool = False) -> Iterator[sqlite3.Connection]:
         """Yield a connection that commits or rolls back, then always closes."""
         self._assert_managed_db_safe(require_parent=True)
-        connection = sqlite3.connect(self.db_path, timeout=5.0)
+        connection = open_sqlite(
+            self.db_path,
+            busy_timeout_ms=5000,
+            enable_wal=enable_wal,
+            foreign_keys=True,
+        )
         try:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA foreign_keys = ON")
             with connection:
                 yield connection
         finally:
@@ -318,7 +322,7 @@ class WorkAssistantStore:
             assert_no_linklike_components(candidate, boundary=self.context_root)
 
     def _ensure_schema(self) -> None:
-        with self._connect() as connection:
+        with self._connect(enable_wal=True) as connection:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS people (

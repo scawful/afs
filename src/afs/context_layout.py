@@ -232,18 +232,27 @@ def detect_layout_version(context_root: Path) -> int:
     doing so would bypass project scope authorization.
     """
 
-    root = context_root.expanduser().resolve()
+    try:
+        root = context_root.expanduser().resolve()
+    except OSError:
+        try:
+            root = context_root.expanduser()
+        except OSError:
+            root = context_root
     try:
         assert_no_linklike_components(root / AFS_STATE_DIR, boundary=root)
         assert_no_linklike_components(
             root / AFS_STATE_DIR / LAYOUT_FILE,
             boundary=root,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         raise LayoutStateError(str(exc)) from exc
-    if LayoutMetadata.load(root) is not None:
-        return LAYOUT_VERSION
-    sentinels = [path for path in _v2_state_sentinels(root) if path.exists()]
+    try:
+        if LayoutMetadata.load(root) is not None:
+            return LAYOUT_VERSION
+        sentinels = [path for path in _v2_state_sentinels(root) if path.exists()]
+    except OSError:
+        return 1
     if sentinels:
         marker = root / AFS_STATE_DIR / LAYOUT_FILE
         found = ", ".join(path.relative_to(root).as_posix() for path in sentinels)

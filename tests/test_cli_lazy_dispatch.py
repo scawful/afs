@@ -79,3 +79,97 @@ def test_single_command_build_skips_unrelated_cli_modules() -> None:
     assert "afs.cli.training" not in payload["loaded"]
     assert "afs.cli.friendly" not in payload["loaded"]
     assert payload["numpy"] is False
+
+
+def test_cli_no_history_flag_and_env_skip_log_cli_invocation(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import afs.cli as cli_module
+
+    config_path = tmp_path / "afs.toml"
+    config_path.write_text(
+        "[extensions]\nauto_discover = false\n[plugins]\nauto_discover = false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AFS_CONFIG_PATH", str(config_path))
+    monkeypatch.delenv("AFS_NO_CLI_HISTORY", raising=False)
+
+    logged: list[tuple[list[str], int]] = []
+    monkeypatch.setattr(
+        cli_module,
+        "log_cli_invocation",
+        lambda argv, code: logged.append((list(argv), code)),
+    )
+
+    assert cli_module.main(["--no-history", "guide", "context"]) == 0
+    assert cli_module.main(["guide", "context", "--no-history"]) == 0
+    assert cli_module.main(["guide", "--no-history", "context"]) == 0
+    assert logged == []
+
+    for value in ("1", "true", "yes", "on", "TRUE"):
+        monkeypatch.setenv("AFS_NO_CLI_HISTORY", value)
+        assert cli_module.main(["guide", "context"]) == 0
+    assert logged == []
+
+    monkeypatch.delenv("AFS_NO_CLI_HISTORY", raising=False)
+    assert cli_module.main(["guide", "context"]) == 0
+    assert len(logged) == 1
+    assert logged[0][1] == 0
+
+
+def test_no_history_preserves_lazy_single_command_dispatch() -> None:
+    code = (
+        "import json, sys\n"
+        "from afs.cli import _extract_command_token, _get_subparser_action, build_parser\n"
+        "tok = _extract_command_token(('--no-history', 'doctor', '--json'))\n"
+        "p = build_parser(command=tok)\n"
+        "sub = _get_subparser_action(p)\n"
+        "a1 = p.parse_args(['--no-history', 'doctor', '--json'])\n"
+        "a2 = p.parse_args(['doctor', '--no-history', '--json'])\n"
+        "loaded = sorted(m for m in sys.modules if m.startswith('afs.cli.'))\n"
+        "print(json.dumps({\n"
+        "    'tok': tok,\n"
+        "    'choices': sorted(sub.choices.keys()) if sub else [],\n"
+        "    'a1': a1.no_history,\n"
+        "    'a2': a2.no_history,\n"
+        "    'loaded': loaded,\n"
+        "    'numpy': 'numpy' in sys.modules,\n"
+        "}))\n"
+    )
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(SRC)}
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["tok"] == "doctor"
+    assert payload["choices"] == ["doctor", "repair"]
+    assert payload["a1"] is True
+    assert payload["a2"] is True
+    assert "afs.cli.doctor" in payload["loaded"]
+    assert "afs.cli.training" not in payload["loaded"]
+    assert "afs.cli.friendly" not in payload["loaded"]
+    assert payload["numpy"] is False
+
+
+def test_conftest_isolates_cli_history_without_disabling_log_event(tmp_path: Path) -> None:
+    from afs.history import log_event, query_events
+
+    assert os.environ.get("AFS_NO_CLI_HISTORY") == "1"
+    assert os.environ.get("AFS_HISTORY_DISABLED") is None
+
+    context_root = tmp_path / ".context"
+    (context_root / "history").mkdir(parents=True)
+    event_id = log_event(
+        "custom",
+        "test",
+        op="check",
+        context_root=context_root,
+    )
+    assert event_id is not None
+    events = query_events(context_root / "history")
+    assert any(event.get("op") == "check" for event in events)

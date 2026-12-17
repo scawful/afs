@@ -22,8 +22,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-import psutil
-
 from .chat_registry import resolve_chat_registry_paths
 from .path_safety import assert_no_linklike_components, is_linklike, lexical_absolute
 from .toml_compat import tomllib
@@ -353,11 +351,25 @@ def _load_policy(path: Path | None, *, home: Path) -> _Policy:
     )
 
 
+def _load_psutil() -> Any:
+    """Import ``psutil`` lazily so read-only imports avoid paying its startup cost."""
+    import psutil as psutil_module
+
+    return psutil_module
+
+
+def __getattr__(name: str) -> Any:
+    if name == "psutil":
+        return _load_psutil()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def default_active_reader(
     artifact_paths: Sequence[Path] = (),
 ) -> ActiveModelScan:
     """Read process command lines without changing process or server state."""
 
+    psutil = _load_psutil()
     references: set[str] = set()
     inaccessible = 0
     runtime_issues: list[str] = []
@@ -1118,6 +1130,7 @@ def audit_model_retention(
         observed_links.update(artifact.identities)
         identity_artifacts.update(artifact.identities.keys())
 
+    psutil = _load_psutil()
     try:
         active_scan = (
             default_active_reader(tuple(artifact.path for artifact in artifacts))

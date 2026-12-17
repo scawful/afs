@@ -925,10 +925,10 @@ class EnhancedHealthChecker:
     def _check_lmstudio_api(self) -> float:
         """Check LMStudio API health."""
         try:
-            import requests
+            import httpx
 
             url = os.environ.get("LMSTUDIO_API_URL", "http://localhost:1234/api/tags")
-            response = requests.get(url, timeout=self.config["api_timeout_s"])
+            response = httpx.get(url, timeout=self.config["api_timeout_s"])
             return 1.0 if response.status_code == 200 else 0.0
         except Exception:
             return 0.0
@@ -973,13 +973,13 @@ class EnhancedHealthChecker:
     def _check_inference_latency(self) -> float:
         """Check model inference latency."""
         try:
-            import requests
+            import httpx
 
             api_url = os.environ.get("LMSTUDIO_API_URL", "http://localhost:1234/v1/completions")
             payload = {"model": "default", "prompt": "test", "max_tokens": 10}
 
             start = time.time()
-            requests.post(
+            httpx.post(
                 api_url, json=payload, timeout=self.config["inference_latency_threshold_ms"] / 1000
             )
             return (time.time() - start) * 1000
@@ -990,7 +990,7 @@ class EnhancedHealthChecker:
         """Check output quality with test queries."""
         try:
             # Simplified: just check if we can generate responses
-            import requests
+            import httpx
 
             api_url = os.environ.get("LMSTUDIO_API_URL", "http://localhost:1234/v1/completions")
             test_queries = ["hello", "test", "world", "quality", "check"]
@@ -999,7 +999,7 @@ class EnhancedHealthChecker:
             for query in test_queries[: self.config["test_queries"]]:
                 try:
                     payload = {"model": "default", "prompt": query, "max_tokens": 10}
-                    response = requests.post(api_url, json=payload, timeout=5)
+                    response = httpx.post(api_url, json=payload, timeout=5)
                     if response.status_code == 200:
                         success_count += 1
                 except Exception:
@@ -1069,7 +1069,7 @@ class EnhancedHealthChecker:
     def _check_external_apis(self) -> float:
         """Check external API availability."""
         try:
-            import requests
+            import httpx
 
             endpoints = [
                 ("Anthropic", "https://api.anthropic.com"),
@@ -1079,7 +1079,7 @@ class EnhancedHealthChecker:
             working = 0
             for name, url in endpoints:
                 try:
-                    requests.head(url, timeout=5)
+                    httpx.head(url, timeout=5)
                     working += 1
                 except Exception:
                     logger.debug(f"API check failed for {name}")
@@ -1142,13 +1142,18 @@ class EnhancedHealthChecker:
         for score in self.scores:
             category_scores[score.category].append(score.score)
 
+        # Normalize by the weights of the categories that actually ran: a basic
+        # check only scores "system", and 0.8 there must read as 0.8, not 0.2.
         total_score = 0.0
+        total_weight = 0.0
         for category, scores in category_scores.items():
-            category_avg = sum(scores) / len(scores) if scores else 0.5
             weight = weights.get(category, 0.0)
-            total_score += category_avg * weight
+            if weight <= 0.0 or not scores:
+                continue
+            total_score += (sum(scores) / len(scores)) * weight
+            total_weight += weight
 
-        return total_score
+        return total_score / total_weight if total_weight else 0.5
 
     def _load_trends(self) -> None:
         """Load historical trend data."""

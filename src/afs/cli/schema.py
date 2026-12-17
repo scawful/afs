@@ -11,6 +11,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from ..protocols.canonical_json import strict_json_loads
 from ..response_schemas import (
@@ -146,6 +147,119 @@ def schema_validate_command(args: argparse.Namespace) -> int:
     return 0 if valid else 1
 
 
+def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple, set, frozenset, range)):
+        return [_json_safe(item) for item in value]
+    return str(value)
+
+
+def _action_type_name(action: argparse.Action) -> str:
+    if isinstance(
+        action,
+        (
+            argparse._StoreTrueAction,
+            argparse._StoreFalseAction,
+            argparse._StoreConstAction,
+            argparse.BooleanOptionalAction,
+        ),
+    ):
+        return "boolean"
+    if isinstance(action, argparse._CountAction):
+        return "integer"
+    if isinstance(action, argparse._AppendAction):
+        return "array"
+    if action.type is int:
+        return "integer"
+    if action.type is float:
+        return "number"
+    if action.type is bool:
+        return "boolean"
+    return "string"
+
+
+def _describe_parser(
+    parser: argparse.ArgumentParser, command_path: list[str]
+) -> dict[str, Any]:
+    positionals: list[dict[str, Any]] = []
+    options: list[dict[str, Any]] = []
+    subcommands: list[str] = []
+    for action in parser._actions:
+        if isinstance(action, argparse._HelpAction):
+            continue
+        if isinstance(action, argparse._SubParsersAction):
+            subcommands = sorted(action.choices.keys())
+            continue
+        help_text = (
+            ""
+            if action.help in (None, argparse.SUPPRESS)
+            else str(action.help).strip()
+        )
+        entry: dict[str, Any] = {
+            "dest": action.dest,
+            "type": _action_type_name(action),
+            "required": bool(action.required) if action.option_strings else (
+                action.nargs not in ("?", "*")
+            ),
+            "help": help_text,
+        }
+        if action.default is not argparse.SUPPRESS:
+            entry["default"] = _json_safe(action.default)
+        if action.choices is not None:
+            entry["choices"] = _json_safe(action.choices)
+        if action.nargs is not None:
+            entry["nargs"] = _json_safe(action.nargs)
+        if action.option_strings:
+            entry["flags"] = list(action.option_strings)
+            options.append(entry)
+        else:
+            positionals.append(entry)
+    return {
+        "command": " ".join(command_path),
+        "usage": parser.format_usage().strip(),
+        "description": (parser.description or "").strip(),
+        "positionals": positionals,
+        "options": options,
+        "subcommands": subcommands,
+    }
+
+
+def schema_command_command(args: argparse.Namespace) -> int:
+    """Emit a compact JSON description of a CLI command's argparse interface."""
+    from . import _COMMAND_TO_REGISTRAR, build_parser
+
+    tokens = [str(tok).strip() for tok in (args.command_path or ()) if str(tok).strip()]
+    if not tokens:
+        print("command name is required", file=sys.stderr)
+        return 2
+    root_name = tokens[0]
+    parser = (
+        build_parser(command=root_name)
+        if root_name in _COMMAND_TO_REGISTRAR
+        else build_parser()
+    )
+    current: argparse.ArgumentParser = parser
+    resolved: list[str] = []
+    for token in tokens:
+        sub_action = next(
+            (
+                action
+                for action in current._actions
+                if isinstance(action, argparse._SubParsersAction)
+            ),
+            None,
+        )
+        if sub_action is None or token not in sub_action.choices:
+            path_text = " ".join(resolved) or "afs"
+            print(f"unknown subcommand {token!r} under `{path_text}`", file=sys.stderr)
+            return 2
+        current = sub_action.choices[token]
+        resolved.append(token)
+    print(json.dumps(_describe_parser(current, resolved), indent=2))
+    return 0
+
+
 def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     schema_parser = subparsers.add_parser(
         "schema", help="Inspect and validate AFS structured-response schemas."
@@ -159,6 +273,18 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     show_parser = schema_sub.add_parser("show", help="Print a response schema as JSON.")
     show_parser.add_argument("name", help="Schema name (see `afs schema list`).")
     show_parser.set_defaults(func=schema_show_command)
+
+    command_parser = schema_sub.add_parser(
+        "command",
+        help="Emit compact JSON schema for a CLI command's flags and subcommands.",
+    )
+    command_parser.add_argument(
+        "command_path",
+        nargs="+",
+        metavar="CMD",
+        help="Command path (e.g. `query` or `tasks ready`).",
+    )
+    command_parser.set_defaults(func=schema_command_command)
 
     validate_parser = schema_sub.add_parser(
         "validate",

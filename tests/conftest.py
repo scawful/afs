@@ -27,6 +27,22 @@ def _isolated_approval_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.fixture(autouse=True)
+def _isolated_host_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep agent registry and config/cache writes out of ``$HOME``.
+
+    Tests that explicitly exercise those paths can override or delete these
+    variables with ``monkeypatch``.
+    """
+    config_home = tmp_path / "xdg-config"
+    monkeypatch.setenv(
+        "AFS_AGENT_REGISTRY_PATH", str(tmp_path / "isolated-agent-registry.json")
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("AFS_CONFIG_HOME", str(config_home / "afs"))
+    monkeypatch.setenv("AFS_NO_CLI_HISTORY", "1")
+
+
+@pytest.fixture(autouse=True)
 def _clear_native_skills_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep host ``AFS_NATIVE_SKILLS=1`` from collapsing matched-skill fixtures.
 

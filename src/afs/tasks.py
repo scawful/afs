@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import re
 import uuid
@@ -19,8 +20,10 @@ from .context_paths import resolve_mount_root
 from .file_io import _write_lock
 from .models import MountType
 from .path_safety import assert_no_linklike_components
+from .state_machines import TASK_TRANSITIONS, TaskStatus, validate_transition
 
-VALID_STATUSES = ("pending", "claimed", "in_progress", "done", "failed")
+VALID_STATUSES = tuple(status.value for status in TaskStatus)
+VALID_EDGE_TYPES = frozenset({"blocks", "parent-child", "related", "discovered-from"})
 _TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
@@ -29,6 +32,45 @@ def _validate_task_id(task_id: str) -> str:
     if not _TASK_ID_PATTERN.fullmatch(normalized):
         raise ValueError("task id must be one safe path segment")
     return normalized
+
+
+def _normalize_dependencies(
+    raw: Any, *, strict: bool = True
+) -> list[dict[str, str]]:
+    if not raw:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        if strict:
+            raise ValueError("dependencies must be a list of {type, target} objects")
+        return []
+    edges: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            if strict:
+                raise ValueError("each dependency must be a {type, target} object")
+            continue
+        edge_type = str(item.get("type", "") or "").strip()
+        raw_target = item.get("target", "")
+        if edge_type not in VALID_EDGE_TYPES:
+            if strict:
+                raise ValueError(
+                    f"invalid dependency type {edge_type!r}; "
+                    f"valid: {', '.join(sorted(VALID_EDGE_TYPES))}"
+                )
+            continue
+        try:
+            target = _validate_task_id(str(raw_target))
+        except ValueError:
+            if strict:
+                raise
+            continue
+        key = (edge_type, target)
+        if key in seen:
+            continue
+        seen.add(key)
+        edges.append({"type": edge_type, "target": target})
+    return edges
 
 
 @dataclass
@@ -40,6 +82,7 @@ class Task:
     created_by: str = ""
     priority: int = 5
     context: dict[str, Any] = field(default_factory=dict)
+    dependencies: list[dict[str, str]] = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
 
@@ -62,6 +105,7 @@ class Task:
             "created_by": self.created_by,
             "priority": self.priority,
             "context": self.context,
+            "dependencies": [dict(edge) for edge in self.dependencies],
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -76,6 +120,9 @@ class Task:
             created_by=str(data.get("created_by", "")),
             priority=int(data.get("priority", 5)),
             context=data["context"] if isinstance(data.get("context"), dict) else {},
+            dependencies=_normalize_dependencies(
+                data.get("dependencies"), strict=False
+            ),
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
         )
@@ -137,9 +184,11 @@ class TaskQueue:
         priority: int = 5,
         context: dict[str, Any] | None = None,
         due: date | None = None,
+        dependencies: list[dict[str, str]] | None = None,
     ) -> Task:
         if not title.strip():
             raise ValueError("task title is required")
+        normalized_deps = _normalize_dependencies(dependencies, strict=True)
         task_id = uuid.uuid4().hex[:12]
         now = self._now_iso()
         details = dict(context or {})
@@ -154,6 +203,7 @@ class TaskQueue:
             created_by=created_by,
             priority=priority,
             context=details,
+            dependencies=normalized_deps,
             created_at=now,
             updated_at=now,
         )
@@ -214,6 +264,30 @@ class TaskQueue:
             tasks.sort(key=lambda t: (t.priority, t.created_at))
         return tasks
 
+    def ready(self, *, include_claimed: bool = False) -> builtins.list[Task]:
+        """Return pending tasks with zero unfinished ``blocks`` deps and no active claim."""
+        all_tasks = self.list()
+        done_ids = {task.id for task in all_tasks if task.status == TaskStatus.DONE}
+        claimed_ids: set[str] = set()
+        if not include_claimed:
+            from .work_claims import WorkClaimStore
+
+            claimed_ids = {
+                claim.work_id
+                for claim in WorkClaimStore(self._context_path).list_claimed(kind="task")
+            }
+        ready_tasks: list[Task] = []
+        for task in all_tasks:
+            if task.status != TaskStatus.PENDING or task.id in claimed_ids:
+                continue
+            blocked = any(
+                edge.get("type") == "blocks" and edge.get("target") not in done_ids
+                for edge in task.dependencies
+            )
+            if not blocked:
+                ready_tasks.append(task)
+        return ready_tasks
+
     @contextmanager
     def transaction(self, task_id: str) -> Iterator[None]:
         """Serialize task/opt-in agreement writers through the existing AFS lock."""
@@ -269,6 +343,13 @@ class TaskQueue:
         self._assert_legacy_mutation_allowed(task)
         if status not in VALID_STATUSES:
             raise ValueError(f"Invalid status: {status}")
+        validate_transition(
+            task.status,
+            status,
+            TASK_TRANSITIONS,
+            entity="task",
+            allow_same=True,
+        )
         task.status = status
         task.updated_at = self._now_iso()
         if result:

@@ -132,17 +132,31 @@ def check_mcp_server() -> list[str]:
             "context.read",
             "context.write",
             "context.list",
-            "context.discover",
-            "context.mount",
+            "afs.discover",
+            "coord.status",
         }
-        expected_alias_tools = {"fs.read", "fs.write", "fs.list"}
+        expected_registered_tools = {"context.discover", "context.mount"}
+        expected_alias_tools = {
+            "fs.read",
+            "fs.write",
+            "fs.list",
+            "hivemind.send",
+            "hivemind.read",
+        }
         actual_names = {t["name"] for t in tools}
+        registered_names = set(registry.tools)
         missing = expected_core_tools - actual_names
         if missing:
             errors.append(f"FAIL: MCP missing core tools: {missing}")
-        missing_aliases = expected_alias_tools - actual_names
+        missing_registered = expected_registered_tools - registered_names
+        if missing_registered:
+            errors.append(f"FAIL: MCP missing registered tools: {missing_registered}")
+        missing_aliases = expected_alias_tools - registered_names
         if missing_aliases:
             errors.append(f"FAIL: MCP missing compatibility aliases: {missing_aliases}")
+        leaked_aliases = expected_alias_tools & actual_names
+        if leaked_aliases:
+            errors.append(f"FAIL: MCP exposed hidden aliases in tools/list: {leaked_aliases}")
 
         # Check initialize
         resp = _handle_request(

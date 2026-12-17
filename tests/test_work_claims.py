@@ -147,3 +147,95 @@ def test_worker_skips_claimed_job_without_writing_prompt_and_releases_on_finish(
     assert not (ctx / "scratchpad" / "agent_job_prompts" / f"{blocked.id}.md").exists()
     assert (ctx / "scratchpad" / "agent_job_prompts" / f"{runnable.id}.md").is_file()
     assert store.get("agent_job", runnable.id).status == "open"  # type: ignore[union-attr]
+
+
+def test_work_claim_fencing_token_and_renew_rejects_missing_or_expired(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    store = WorkClaimStore(_context(tmp_path))
+    with pytest.raises(LookupError):
+        store.renew("task", "missing", agent="alice")
+    assert not store.path.exists()
+
+    first = store.claim_work("alice", "task", "t-1", lease_seconds=60)
+    assert first.fencing_token == 1
+    assert first.to_dict()["fencing_token"] == 1
+
+    renewed = store.renew(
+        "task", "t-1", agent="alice", lease_seconds=120, fencing_token=first.fencing_token
+    )
+    assert renewed.fencing_token == first.fencing_token
+
+    with pytest.raises(WorkClaimConflict):
+        store.renew("task", "t-1", agent="alice", fencing_token=999)
+    with pytest.raises(WorkClaimConflict):
+        store.release("task", "t-1", agent="alice", fencing_token=999)
+
+    released = store.release(
+        "task", "t-1", agent="alice", fencing_token=first.fencing_token
+    )
+    assert released.status == "open"
+    assert released.fencing_token == first.fencing_token
+
+    # Stale token cannot release an already-open claim.
+    with pytest.raises(WorkClaimConflict):
+        store.release("task", "t-1", agent="alice", fencing_token=first.fencing_token)
+
+    reclaimed = store.claim_work("bob", "task", "t-1", lease_seconds=60)
+    assert reclaimed.fencing_token > first.fencing_token
+
+    # Expire bob's claim and verify renew does not silently recreate it.
+    past = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    conn = sqlite3.connect(str(store.path))
+    conn.execute(
+        "UPDATE work_claims SET lease_until=? WHERE kind='task' AND work_id='t-1'",
+        (past,),
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(LookupError):
+        store.renew("task", "t-1", agent="bob")
+
+
+def test_work_claim_v1_readonly_and_migration(tmp_path: Path) -> None:
+    import sqlite3
+
+    store = WorkClaimStore(_context(tmp_path))
+    store.state_dir.mkdir(parents=True, exist_ok=True)
+    future = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    conn = sqlite3.connect(str(store.path))
+    conn.executescript(
+        f"""
+        CREATE TABLE work_claims (
+            kind TEXT NOT NULL,
+            work_id TEXT NOT NULL,
+            claimant TEXT NOT NULL DEFAULT '',
+            lease_until TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (kind, work_id)
+        );
+        INSERT INTO work_claims VALUES (
+            'task', 'legacy', 'alice', '{future}', 'claimed', '{future}', '{future}'
+        );
+        PRAGMA user_version = 1;
+        """
+    )
+    conn.close()
+
+    # Read-only lookup sees legacy v1 row without mutating user_version.
+    loaded = store.get("task", "legacy")
+    assert loaded is not None
+    assert loaded.claimant == "alice"
+    assert loaded.fencing_token == 0
+
+    # Write migrates to v2 and enables WAL.
+    created = store.claim_work("bob", "task", "fresh")
+    assert created.fencing_token == 1
+    conn = sqlite3.connect(str(store.path))
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    conn.close()

@@ -23,6 +23,13 @@ MEMORY_ALIAS_PREFIX = "profile-memory-"
 KNOWLEDGE_ALIAS_PREFIX = "profile-knowledge-"
 SKILL_ALIAS_PREFIX = "profile-skill-"
 MODEL_ALIAS_PREFIX = "profile-registry-"
+WORK_LITE_PROFILE_NAME = "work-lite"
+WORK_LITE_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ("AFS_PROFILE", WORK_LITE_PROFILE_NAME),
+    ("AFS_ENABLE_TRAINING", "0"),
+    ("AFS_ENABLE_EMBEDDINGS", "0"),
+    ("DO_NOT_TRACK", "1"),
+)
 
 
 @dataclass
@@ -167,6 +174,34 @@ def _resolve_profile_graph(name: str, profiles: dict[str, ProfileConfig]) -> Pro
         )
 
     return _visit(name)
+
+
+def build_work_lite_profile() -> ProfileConfig:
+    """Return the fail-closed ``work-lite`` profile (no personal mounts/extensions)."""
+    return ProfileConfig(
+        inherits=[],
+        memory_mounts=[],
+        knowledge_mounts=[],
+        skill_roots=[],
+        model_registries=[],
+        enabled_extensions=[],
+        policies=[],
+        mcp_tools=[],
+        cli_modules=[],
+        agent_configs=[],
+    )
+
+
+def apply_work_lite_preset(config: AFSConfig) -> AFSConfig:
+    """Configure *config* with fail-closed ``work-lite`` defaults."""
+    config.plugins.auto_discover = False
+    config.plugins.enabled_plugins = []
+    config.extensions.auto_discover = False
+    config.extensions.enabled_extensions = []
+    config.profiles.active_profile = WORK_LITE_PROFILE_NAME
+    config.profiles.auto_apply = False
+    config.profiles.profiles[WORK_LITE_PROFILE_NAME] = build_work_lite_profile()
+    return config
 
 
 def resolve_active_profile(
