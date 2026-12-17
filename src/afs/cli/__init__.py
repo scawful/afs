@@ -231,12 +231,53 @@ def _extract_config_argument(argv: Iterable[str] | None) -> Path | None:
 
 
 def _extract_command_token(tokens: tuple[str, ...]) -> str | None:
-    if not tokens:
-        return None
-    first = tokens[0]
-    if first.startswith("-"):
-        return None
-    return first
+    for token in tokens:
+        if token == "--no-history":
+            continue
+        if token.startswith("-"):
+            return None
+        return token
+    return None
+
+
+def _cli_history_disabled(args: argparse.Namespace) -> bool:
+    if getattr(args, "_skip_cli_history", False) or getattr(args, "no_history", False):
+        return True
+    raw = os.environ.get("AFS_NO_CLI_HISTORY", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _add_root_global_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--no-history",
+        action="store_true",
+        default=False,
+        help="Skip recording this CLI invocation in history.",
+    )
+
+
+def _attach_global_flags(parser: argparse.ArgumentParser) -> None:
+    """Propagate ``--no-history`` to registered subparsers so callers may place it anywhere."""
+    visited: set[int] = set()
+
+    def _visit(current: argparse.ArgumentParser, *, is_root: bool) -> None:
+        if id(current) in visited:
+            return
+        visited.add(id(current))
+        if not is_root and "--no-history" not in current._option_string_actions:
+            current.add_argument(
+                "--no-history",
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help=argparse.SUPPRESS,
+            )
+        sub_action = _get_subparser_action(current)
+        if sub_action is None:
+            return
+        for child in sub_action.choices.values():
+            _visit(child, is_root=False)
+
+    _visit(parser, is_root=True)
 
 
 def _completion_mode() -> str | None:
@@ -344,6 +385,7 @@ def _register_help_subparser(
 def _build_top_level_help_parser() -> argparse.ArgumentParser:
     """Build a stub parser for fast ``afs --help`` without importing modules."""
     parser = argparse.ArgumentParser(prog="afs")
+    _add_root_global_flags(parser)
     subparsers = parser.add_subparsers(dest="command")
     for name, aliases, _module, _fn, help_text in _BUILTIN_COMMANDS:
         subparsers.add_parser(name, aliases=list(aliases), help=help_text)
@@ -353,9 +395,11 @@ def _build_top_level_help_parser() -> argparse.ArgumentParser:
 
 def _build_single_command_parser(command: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="afs")
+    _add_root_global_flags(parser)
     subparsers = parser.add_subparsers(dest="command")
     module_name, fn_name = _COMMAND_TO_REGISTRAR[command]
     _register_builtin(subparsers, module_name, fn_name)
+    _attach_global_flags(parser)
     return parser
 
 
@@ -380,19 +424,21 @@ def build_parser(
         return _build_single_command_parser(command)
 
     parser = argparse.ArgumentParser(prog="afs")
+    _add_root_global_flags(parser)
     subparsers = parser.add_subparsers(dest="command")
 
     for module_name, fn_name in _BUILTIN_REGISTRARS:
         _register_builtin(subparsers, module_name, fn_name)
     _register_help_subparser(parser, subparsers)
 
-    if tokens and tokens[0] == "plugins" and (
+    if _extract_command_token(tokens) == "plugins" and (
         "--check" in tokens
         or any(
             token == "--manifest" or token.startswith("--manifest=")
             for token in tokens
         )
     ):
+        _attach_global_flags(parser)
         return parser
 
     # Allow plugins to extend the CLI surface. Plugin hooks and extension CLI
@@ -452,6 +498,7 @@ def build_parser(
                 "Extension CLI registration failed (%s)", type(exc).__name__
             )
 
+    _attach_global_flags(parser)
     return parser
 
 
@@ -551,7 +598,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             print("  hint: run `afs doctor` to diagnose", file=sys.stderr)
             return 1
 
-        if not getattr(args, "_skip_cli_history", False):
+        if not _cli_history_disabled(args):
             try:
                 log_cli_invocation(argv_list, exit_code)
             except Exception:  # noqa: BLE001 - telemetry must not change command status.
