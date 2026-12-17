@@ -95,6 +95,7 @@ _BUILTIN_COMMANDS: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
     ("training", (), "afs.cli.training", "register_parsers", "Training utilities (optional; requires AFS_ENABLE_TRAINING or afs[training])."),
     ("verify", (), "afs.cli.verify", "register_parsers", "Build and run repo-aware verification plans."),
     ("watch", (), "afs.cli.watch", "register_parsers", "Watch context directories for changes and trigger index rebuilds."),
+    ("daemon", (), "afs.cli.daemon", "register_parsers", "Manage the local AFS control-plane daemon (afsd)."),
 )
 
 _COMMAND_TO_REGISTRAR: dict[str, tuple[str, str]] = {}
