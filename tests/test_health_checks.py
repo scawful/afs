@@ -156,6 +156,28 @@ class TestEnhancedHealthChecker:
         overall = checker._calculate_overall_score()
         assert 0.0 <= overall <= 1.0
 
+    def test_overall_score_normalizes_by_categories_present(self, checker):
+        """A basic check scores only "system"; a healthy system must not read as critical."""
+
+        def score(category: str, value: float) -> HealthScore:
+            return HealthScore(
+                category=category,
+                metric="m",
+                score=value,
+                status=HealthStatus.GOOD,
+                message="Test",
+            )
+
+        checker.scores = [score("system", 0.8), score("system", 0.8)]
+        assert checker._calculate_overall_score() == pytest.approx(0.8)
+        assert checker._score_to_status(checker._calculate_overall_score()) == HealthStatus.GOOD
+
+        checker.scores = [score("system", 0.8), score("service", 0.6)]
+        assert checker._calculate_overall_score() == pytest.approx(0.7)
+
+        checker.scores = [score("stress", 0.1)]  # zero-weight categories never count
+        assert checker._calculate_overall_score() == pytest.approx(0.5)
+
     def test_health_check_report_summary(self, checker):
         """Test health check report summary generation."""
         result = checker.check(level=HealthCheckLevel.BASIC, save_report=False)

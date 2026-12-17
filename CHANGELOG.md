@@ -64,6 +64,18 @@ All notable changes to AFS are documented here. AFS follows Semantic Versioning 
 - Removed unreachable packages: benchmark(s), evaluation, quality, deployment,
   comparison, pretraining, moe, registry, notifications (health retained).
 
+### Fixed
+
+- `afs context validate` no longer fails on contexts without the retired
+  `hivemind/` directory: `messages/` satisfies that role (a custom directory
+  mapping is still required as configured).
+- `afs health status` no longer reports CRITICAL for a healthy setup: the
+  overall score is normalized by the weights of the categories that ran, so a
+  basic check that only scores "system" reads 0.8 as 0.8 instead of 0.2.
+- The test suite isolates the agent registry (`AFS_AGENT_REGISTRY_PATH` per
+  test), so running tests no longer leaves fake entries in
+  `~/.afs/agent_registry.json`.
+
 ### Added (earlier)
 
 - Compact, read-only session startup with native skill roots and optional full
