@@ -127,3 +127,24 @@ def test_reap_keeps_unfinished_directed_messages(tmp_path: Path) -> None:
     assert stats["removed_count"] == 1
     assert bus._store().get(open_ask.id) is not None
     assert bus._store().get(finished.id) is None
+
+
+def test_message_store_add_ack_validates_status_and_deduplicates(tmp_path: Path) -> None:
+    bus = MessageBus(_context(tmp_path), scope_id="project:alpha")
+    msg = bus.send("codex", "request", {"text": "check"}, to="cursor")
+    store = bus._store()
+
+    with pytest.raises(ValueError, match="status must be one of"):
+        store.add_ack(msg.id, "cursor", status="invalid", note="", at="2026-01-01T00:00:00+00:00")
+
+    first = store.add_ack(msg.id, "cursor", status="read", note="", at="2026-01-01T00:00:01+00:00")
+    dup = store.add_ack(msg.id, "cursor", status="read", note="", at="2026-01-01T00:00:02+00:00")
+    assert len(first) == 1
+    assert len(dup) == 1
+
+    done = store.add_ack(msg.id, "cursor", status="done", note="ok", at="2026-01-01T00:00:03+00:00")
+    done_dup = store.add_ack(msg.id, "cursor", status="done", note="ok", at="2026-01-01T00:00:04+00:00")
+    downgrade = store.add_ack(msg.id, "cursor", status="read", note="", at="2026-01-01T00:00:05+00:00")
+    assert len(done) == 2
+    assert len(done_dup) == 2
+    assert len(downgrade) == 2

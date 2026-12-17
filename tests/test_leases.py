@@ -116,3 +116,27 @@ def test_run_holds_lease_for_command_and_releases(tmp_path: Path) -> None:
     seen = json.loads(probe.read_text(encoding="utf-8"))
     assert seen["owner"] == "runner" and isinstance(seen["child_pgid"], int)
     assert not path.exists()
+
+
+def test_reclaim_does_not_delete_concurrently_replaced_lease(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "heavy.lock"
+    leases.acquire(path, "gone", pid=_dead_pid(), wait_seconds=0)
+    orig_rename = os.rename
+    replaced_token: dict[str, str] = {}
+
+    def swap_before_rename(src, dst):
+        if Path(src) == path and ".removing-" in Path(dst).name and not replaced_token:
+            # Simulate another holder taking the lease right after inspect().
+            import shutil
+
+            shutil.rmtree(path)
+            fresh = leases.acquire(path, "fresh-holder", wait_seconds=0)
+            replaced_token["token"] = fresh["token"]
+        return orig_rename(src, dst)
+
+    monkeypatch.setattr(leases.os, "rename", swap_before_rename)
+    result = leases.reclaim(path, apply=True)
+    assert result["reclaimed"] is False
+    assert result["reason"] == "lease changed concurrently"
+    assert path.exists()
+    assert json.loads((path / "metadata.json").read_text(encoding="utf-8"))["token"] == replaced_token["token"]

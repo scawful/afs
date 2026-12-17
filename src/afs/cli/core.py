@@ -1173,12 +1173,15 @@ def session_bootstrap_command(args: argparse.Namespace) -> int:
         task_limit=args.task_limit,
         message_limit=args.message_limit,
         agent_name=getattr(args, "agent_name", "cli") or "cli",
+        record_event=not args.no_write_artifacts,
         skills_prompt=str(getattr(args, "skills_prompt", "") or ""),
         skills_top_k=int(getattr(args, "skills_top_k", 5) or 0),
         short=bool(getattr(args, "short", False)),
         native_skills=bool(getattr(args, "native_skills", False)),
         token_budget=int(getattr(args, "token_budget", 0) or 0),
     )
+    if args.no_write_artifacts:
+        args._skip_cli_history = True
     if not args.no_write_artifacts and not getattr(args, "short", False):
         summary["artifact_paths"] = write_session_bootstrap_artifacts(
             manager,

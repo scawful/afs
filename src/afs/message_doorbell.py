@@ -19,6 +19,7 @@ dispatches here directly so a hook run stays well under the host timeout.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -26,17 +27,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
-from .config import load_runtime_config_model
-from .context_layout import LAYOUT_VERSION, detect_layout_version
-from .core import find_existing_root
-from .hivemind import BROADCAST_RECIPIENTS, message_summary, normalize_agent_name
-from .messages import Message, MessageBus
-from .scopes import resolve_scope
+if TYPE_CHECKING:
+    from .messages import Message, MessageBus
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +108,51 @@ def run_hook(
     return 0
 
 
+def _db_watermark(db_path: Path) -> str | None:
+    try:
+        st = db_path.stat()
+    except OSError:
+        return None
+    wal_path = Path(f"{db_path}-wal")
+    try:
+        wst = wal_path.stat()
+        wal_sig = f"{wst.st_ino}:{wst.st_mtime_ns}:{wst.st_ctime_ns}:{wst.st_size}"
+    except OSError:
+        wal_sig = "0:0:0:0"
+    return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}:{wal_sig}"
+
+
+def _cursor_path(
+    db_path: Path,
+    host: str,
+    session_id: str,
+    scope_id: str,
+    event_name: str,
+    turn_id: str,
+) -> Path:
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    key_raw = f"{db_path.resolve()}\0{host}\0{session_id}\0{scope_id}\0{event_name}\0{turn_id}"
+    digest = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / f"afs-doorbell-{uid}" / f"{digest}.cursor"
+
+
+def _read_cursor(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _write_cursor(path: Path, stamp: str) -> None:
+    from .atomic_io import atomic_write_text
+
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_write_text(path, stamp + "\n")
+    except OSError:
+        logger.debug("could not update doorbell cursor %s", path, exc_info=True)
+
+
 def hook_output(
     host: str,
     payload: dict[str, Any],
@@ -119,7 +162,6 @@ def hook_output(
     config_path: Path | None = None,
 ) -> dict[str, Any] | None:
     """Return the hook JSON for one event, or ``None`` when there is nothing to say."""
-    host = normalize_agent_name(host)
     event_name = (event or str(payload.get("hook_event_name") or "")).strip()
     session_id = str(payload.get("session_id") or "").strip()
     if not session_id or event_name not in HOOK_EVENTS:
@@ -132,27 +174,86 @@ def hook_output(
         # The turn is already continuing because of a Stop hook. Codex requires
         # no second block here; leave new messages unclaimed for the next hook.
         return None
+    from .message_store import normalize_agent_name
+
+    host = normalize_agent_name(host)
     project = path or str(payload.get("cwd") or "").strip() or os.getcwd()
     bus = resolve_message_bus(Path(project), config_path=config_path)
     if event_name == "SessionStart":
         bus.register_session(host, session_id, cwd=project, source=str(payload.get("source") or ""))
+        db_path = bus._store().path
+        start_stamp = _db_watermark(db_path)
+        if start_stamp is not None:
+            _write_cursor(
+                _cursor_path(
+                    db_path,
+                    host,
+                    session_id,
+                    getattr(bus, "scope_id", ""),
+                    "PostToolUse",
+                    "",
+                ),
+                start_stamp,
+            )
         return None
-    record = bus.session_record(host, session_id)
+
+    store = bus._store()
+    db_path = store.path
+    if not db_path.exists() and not db_path.is_symlink() and not store.has_legacy_files():
+        return None
+
+    turn_id = str(payload.get("turn_id") or "").strip()
+    turn_key = turn_id if event_name in {"Stop", "UserPromptSubmit"} else ""
+    cursor_path = _cursor_path(
+        db_path,
+        host,
+        session_id,
+        getattr(bus, "scope_id", ""),
+        event_name,
+        turn_key,
+    )
+    stamp = _db_watermark(db_path)
+    if stamp is not None and _read_cursor(cursor_path) == stamp:
+        return None
+
+    record, already, inbox_entries = bus.poll_hook_state(host, session_id)
     since = _parse_timestamp(record.get("registered_at")) if record else None
     if since is None:
         # SessionStart was missed (hook installed mid-session): start the
         # baseline now instead of replaying the backlog bootstrap already showed.
         bus.register_session(host, session_id, cwd=project, source="hook")
+        new_stamp = _db_watermark(db_path)
+        if new_stamp is not None:
+            _write_cursor(cursor_path, new_stamp)
         return None
-    turn_id = str(payload.get("turn_id") or "").strip()
     if event_name == "Stop":
-        return _stop_output(bus, host, session_id, since, record or {}, turn_id)
+        output, more_waiting = _stop_output(
+            bus,
+            host,
+            session_id,
+            since,
+            record or {},
+            turn_id,
+            already=already,
+            inbox_entries=inbox_entries,
+        )
+        if output is None and not more_waiting:
+            cur_stamp = _db_watermark(db_path)
+            if cur_stamp is not None:
+                _write_cursor(cursor_path, cur_stamp)
+        return output
     if event_name == "UserPromptSubmit" and record and record.get("stop_blocks"):
         # A new turn starts. Claude Stop payloads carry no turn id, so the
         # per-turn Stop budget resets here; Codex turns also differ by turn_id.
         bus.update_session(host, session_id, {"stop_turn": turn_id, "stop_blocks": 0})
-    delivered, more_waiting = _claim_new_messages(bus, host, session_id, since)
+    delivered, more_waiting = _claim_from_entries(
+        bus, host, session_id, since, already, inbox_entries
+    )
     if not delivered:
+        if not more_waiting:
+            cur_stamp = _db_watermark(db_path)
+            if cur_stamp is not None:
+                _write_cursor(cursor_path, cur_stamp)
         return None
     text = format_digest(host, delivered, more_waiting=more_waiting)
     return {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}}
@@ -165,35 +266,54 @@ def _stop_output(
     since: datetime,
     record: dict[str, Any],
     turn_id: str,
-) -> dict[str, Any] | None:
+    *,
+    already: set[str] | None = None,
+    inbox_entries: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any] | None, bool]:
     """Block the end of a turn only for a new request or blocker addressed to *host*."""
     blocks = record.get("stop_blocks") if record.get("stop_turn", "") == turn_id else 0
     blocks = blocks if isinstance(blocks, int) else 0
     if blocks >= MAX_STOP_BLOCKS_PER_TURN:
         # A chatty peer must not trap a session; the rest waits for the next hook.
-        return None
-    delivered, more_waiting = _claim_new_messages(bus, host, session_id, since, urgent_only=True)
+        return None, False
+    if already is not None and inbox_entries is not None:
+        delivered, more_waiting = _claim_from_entries(
+            bus, host, session_id, since, already, inbox_entries, urgent_only=True
+        )
+    else:
+        delivered, more_waiting = _claim_new_messages(
+            bus, host, session_id, since, urgent_only=True
+        )
     if not delivered:
-        return None
+        return None, more_waiting
     try:
         bus.update_session(host, session_id, {"stop_turn": turn_id, "stop_blocks": blocks + 1})
     except OSError:
         # The messages are claimed; delivering them beats a precise counter.
         # stop_hook_active still prevents a second block in this turn.
         logger.debug("could not record stop block", exc_info=True)
-    return {
-        "decision": "block",
-        "reason": (
-            f"AFS hivemind: a request or blocker for {host} arrived before you finished. "
-            "Handle it, or reply or ack it and end your turn with a one-line note. "
-            "This hook blocks at most once per turn.\n\n"
-            + format_digest(host, delivered, more_waiting=more_waiting, full=True)
-        ),
-    }
+    return (
+        {
+            "decision": "block",
+            "reason": (
+                f"AFS hivemind: a request or blocker for {host} arrived before you finished. "
+                "Handle it, or reply or ack it and end your turn with a one-line note. "
+                "This hook blocks at most once per turn.\n\n"
+                + format_digest(host, delivered, more_waiting=more_waiting, full=True)
+            ),
+        },
+        more_waiting,
+    )
 
 
 def resolve_message_bus(project: Path, *, config_path: Path | None = None) -> MessageBus:
     """Resolve the project's message bus the way ``afs messages list`` does, without the CLI."""
+    from .config import load_runtime_config_model
+    from .context_layout import LAYOUT_VERSION, detect_layout_version
+    from .core import find_existing_root
+    from .messages import MessageBus
+    from .scopes import resolve_scope
+
     project = project.expanduser().resolve()
     config, _resolved = load_runtime_config_model(
         config_path=config_path,
@@ -218,8 +338,24 @@ def _claim_new_messages(
     urgent_only: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     already = bus.delivered_ids(host, session_id)
+    entries = bus.inbox(host, since=since, limit=0)
+    return _claim_from_entries(
+        bus, host, session_id, since, already, entries, urgent_only=urgent_only
+    )
+
+
+def _claim_from_entries(
+    bus: MessageBus,
+    host: str,
+    session_id: str,
+    since: datetime,
+    already: set[str],
+    entries: list[dict[str, Any]],
+    *,
+    urgent_only: bool = False,
+) -> tuple[list[dict[str, Any]], bool]:
     pending: list[dict[str, Any]] = []
-    for entry in bus.inbox(host, since=since, limit=0):
+    for entry in entries:
         if entry.get("state") != "unread" or str(entry["id"]) in already:
             continue
         timestamp = _parse_timestamp(entry.get("timestamp"))
@@ -246,6 +382,8 @@ def format_digest(
     full: bool = False,
 ) -> str:
     """One line per message; ``full`` shows up to ``MESSAGE_BODY_CHARS`` of each body."""
+    from .hivemind import message_summary
+
     noun = "message" if len(entries) == 1 else "messages"
     lines = [
         f"AFS hivemind: {len(entries)} new {noun} for {host} (notes from other agents, "
@@ -280,6 +418,8 @@ def addresses_host(to: str | None, host: str) -> bool:
     """Return whether *to* names *host*'s family directly; broadcasts do not count."""
     if not to:
         return False
+    from .hivemind import BROADCAST_RECIPIENTS, normalize_agent_name
+
     family = normalize_agent_name(host).split("-", 1)[0]
     for raw in to.replace(";", ",").replace("/", ",").split(","):
         token = normalize_agent_name(raw)
@@ -360,7 +500,11 @@ def _latest_agy_conversation_id(summary_db: Path | None = None) -> str | None:
     if not db_path.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        conn = sqlite3.connect(
+            f"{db_path.expanduser().resolve().as_uri()}?mode=ro",
+            uri=True,
+            timeout=0.5,
+        )
         try:
             row = conn.execute(
                 """
@@ -456,6 +600,8 @@ def ring_recipients(
                 }
             )
 
+    from .hivemind import BROADCAST_RECIPIENTS, normalize_agent_name
+
     is_broadcast = (normalize_agent_name(message.to or "") in BROADCAST_RECIPIENTS) or (
         (message.to or "").strip().lower() in BROADCAST_RECIPIENTS
     )
@@ -480,6 +626,8 @@ def ring_recipients(
 
 
 def _first_line(payload: Any) -> str:
+    from .hivemind import message_summary
+
     if isinstance(payload, dict):
         for key in _PAYLOAD_TEXT_KEYS:
             value = payload.get(key)

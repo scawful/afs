@@ -535,6 +535,39 @@ class HivemindBus:
             _validate_agent_name(session_id),
         )
 
+    def poll_hook_state(
+        self, host: str, session_id: str
+    ) -> tuple[dict[str, Any] | None, set[str], list[dict[str, Any]]]:
+        """Read session, claimed ids, and inbox entries using one read-only open when ready."""
+        norm_host = normalize_agent_name(host)
+        safe_session = _validate_agent_name(session_id)
+        if not norm_host or not self._root.exists():
+            return None, set(), []
+        store = self._store()
+        ready, record, delivered, rows, states = store.poll_hook_inbox(
+            norm_host,
+            safe_session,
+            recipient_norm=norm_host,
+            recipient_family=_agent_family(norm_host),
+            **self._scope_kwargs(),
+        )
+        if not ready:
+            store.ensure_imported()
+            ready, record, delivered, rows, states = store.poll_hook_inbox(
+                norm_host,
+                safe_session,
+                recipient_norm=norm_host,
+                recipient_family=_agent_family(norm_host),
+                **self._scope_kwargs(),
+            )
+        if record is None:
+            return None, set(), []
+        entries = [
+            {**self._load(row).to_dict(), "state": states.get(str(row["id"]), "unread")}
+            for row in rows
+        ]
+        return record, delivered, entries
+
     def claim_delivery(self, host: str, session_id: str, msg_id: str) -> bool:
         """Claim one message for one session; only the first claim returns True."""
         store = self._store()

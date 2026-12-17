@@ -115,11 +115,11 @@ def _active_claims(context_path: Path, *, agent: str = "") -> dict[str, Any]:
 
 
 def _pending_approvals(*, agent: str = "") -> dict[str, Any]:
-    from .agents.approvals import ApprovalGate
+    from .agents.approvals import default_db_path, pending_snapshot
 
     try:
-        gate = ApprovalGate()
-        requests = gate.pending_requests()
+        snapshot = pending_snapshot(default_db_path())
+        requests = snapshot if snapshot is not None else []
     except (OSError, ValueError, RuntimeError) as exc:
         return {"total": 0, "items": [], "error": str(exc)}
     if agent:

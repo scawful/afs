@@ -85,3 +85,76 @@ def test_push_drives_real_destination_cli_through_local_transport(monkeypatch, t
     with pytest.raises(RuntimeError, match="write conflict"):
         push_text("stale replacement", **args)
     assert target.read_bytes() == "exact\r\n世界\n".encode()
+
+
+def test_push_text_forwards_common_flag(monkeypatch) -> None:
+    captured = {}
+
+    def run(argv, **kwargs):
+        captured.update(argv=argv, **kwargs)
+        return subprocess.CompletedProcess(argv, 0, b'{"written":true}', b"")
+
+    monkeypatch.setattr("afs.file_transfer.subprocess.run", run)
+    push_text(
+        "shared",
+        host="alias",
+        mount="scratchpad",
+        destination="state.md",
+        if_match="missing",
+        context_root="/ctx",
+        common=True,
+    )
+    command = shlex.split(captured["argv"][-1])
+    assert "--common" in command
+
+
+def test_fs_push_cli_forwards_common_and_remote_common(monkeypatch, tmp_path: Path) -> None:
+    from afs.cli import build_parser
+    from afs.context_layout import scaffold_v2
+
+    root = tmp_path / "context"
+    scaffold_v2(root)
+    (root / "scratchpad" / "common").mkdir(parents=True, exist_ok=True)
+    (root / "scratchpad" / "common" / "state.md").write_text("shared state\n", encoding="utf-8")
+    config = tmp_path / "afs.toml"
+    config.write_text(f'[general]\ncontext_root = "{root}"\n[history]\nenabled = false\n')
+    monkeypatch.setenv("AFS_CONFIG_PATH", str(config))
+    monkeypatch.setenv("AFS_HISTORY_DISABLED", "1")
+
+    calls: list[dict] = []
+
+    def fake_push(content: str, **kwargs):
+        calls.append({"content": content, **kwargs})
+        return {"host": kwargs["host"], "destination": kwargs["destination"], "receipt": {"written": True}}
+
+    monkeypatch.setattr("afs.file_transfer.push_text", fake_push)
+    parser = build_parser(command="fs")
+
+    # --common without --remote-project forwards common=True
+    args = parser.parse_args([
+        "fs", "push", "--common", "scratchpad", "state.md",
+        "--context-root", str(root), "--config", str(config),
+        "--host", "remote", "--if-match", "missing", "--remote-context-root", "/remote/ctx",
+    ])
+    assert args.func(args) == 0
+    assert calls[-1]["common"] is True
+
+    # --common with --remote-project keeps remote project scope unless --remote-common is passed
+    args_proj = parser.parse_args([
+        "fs", "push", "--common", "scratchpad", "state.md",
+        "--context-root", str(root), "--config", str(config),
+        "--host", "remote", "--if-match", "missing", "--remote-context-root", "/remote/ctx",
+        "--remote-project", "/remote/proj",
+    ])
+    assert args_proj.func(args_proj) == 0
+    assert calls[-1]["common"] is False
+
+    # explicit --remote-common always forwards common=True
+    args_rc = parser.parse_args([
+        "fs", "push", "--common", "--remote-common", "scratchpad", "state.md",
+        "--context-root", str(root), "--config", str(config),
+        "--host", "remote", "--if-match", "missing", "--remote-context-root", "/remote/ctx",
+        "--remote-project", "/remote/proj",
+    ])
+    assert args_rc.func(args_rc) == 0
+    assert calls[-1]["common"] is True

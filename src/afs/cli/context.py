@@ -788,6 +788,37 @@ def _query_scoped_index(
     return entries
 
 
+def _plan_context_index_refresh(
+    *,
+    index: ContextSQLiteIndex,
+    manager,
+    mount_types: list[MountType] | None,
+    auto_index: bool,
+    auto_refresh: bool,
+    scoped: ResolvedScope | None = None,
+) -> tuple[bool, list[MountType] | None]:
+    has_entries = (
+        index.has_entries_scoped(scoped, mount_types=mount_types)
+        if scoped is not None and scoped.layout_version == LAYOUT_VERSION
+        else index.has_entries(mount_types=mount_types)
+    )
+    if not (manager.config.context_index.enabled and auto_index):
+        return False, None
+    rebuild_mounts = mount_types
+    if has_entries:
+        if not auto_refresh:
+            return False, None
+        # Rebuild only the drifted mounts; an empty list would select all.
+        rebuild_mounts = (
+            index.stale_mounts_scoped(scoped, mount_types=mount_types)
+            if scoped is not None and scoped.layout_version == LAYOUT_VERSION
+            else index.stale_mounts(mount_types=mount_types)
+        )
+        if not rebuild_mounts:
+            return False, None
+    return True, rebuild_mounts
+
+
 def _maybe_refresh_context_index(
     *,
     index: ContextSQLiteIndex,
@@ -797,26 +828,16 @@ def _maybe_refresh_context_index(
     auto_refresh: bool,
     scoped: ResolvedScope | None = None,
 ) -> dict | None:
-    has_entries = (
-        index.has_entries_scoped(scoped, mount_types=mount_types)
-        if scoped is not None and scoped.layout_version == LAYOUT_VERSION
-        else index.has_entries(mount_types=mount_types)
+    should_rebuild, rebuild_mounts = _plan_context_index_refresh(
+        index=index,
+        manager=manager,
+        mount_types=mount_types,
+        auto_index=auto_index,
+        auto_refresh=auto_refresh,
+        scoped=scoped,
     )
-    if not (manager.config.context_index.enabled and auto_index):
+    if not should_rebuild:
         return None
-    rebuild_mounts = mount_types
-    if has_entries:
-        if not auto_refresh:
-            return None
-        # Rebuild only the drifted mounts; an empty list would select all.
-        rebuild_mounts = (
-            index.stale_mounts_scoped(scoped, mount_types=mount_types)
-            if scoped is not None and scoped.layout_version == LAYOUT_VERSION
-            else index.stale_mounts(mount_types=mount_types)
-        )
-        if not rebuild_mounts:
-            return None
-
     rebuild_kwargs = {
         "mount_types": rebuild_mounts,
         "include_content": manager.config.context_index.include_content,
@@ -863,17 +884,33 @@ def context_query_command(args: argparse.Namespace) -> int:
             if ContextCategory.from_mount_type(mount_type) is not None
         ]
 
-    index = ContextSQLiteIndex(manager, context_path)
-    rebuild_summary = _maybe_refresh_context_index(
+    scoped_arg = (
+        scoped if scoped.layout_version == LAYOUT_VERSION and not allow_all_projects else None
+    )
+    index = ContextSQLiteIndex(manager, context_path, read_only=True)
+    should_rebuild, rebuild_mounts = _plan_context_index_refresh(
         index=index,
         manager=manager,
         mount_types=mount_types,
         auto_index=not args.no_auto_index,
         auto_refresh=not args.no_auto_refresh,
-        scoped=(
-            scoped if scoped.layout_version == LAYOUT_VERSION and not allow_all_projects else None
-        ),
+        scoped=scoped_arg,
     )
+    rebuild_summary = None
+    if should_rebuild:
+        index = ContextSQLiteIndex(manager, context_path)
+        rebuild_kwargs = {
+            "mount_types": rebuild_mounts,
+            "include_content": manager.config.context_index.include_content,
+            "max_file_size_bytes": manager.config.context_index.max_file_size_bytes,
+            "max_content_chars": manager.config.context_index.max_content_chars,
+        }
+        summary = (
+            index.rebuild_scoped(scoped_arg, **rebuild_kwargs)
+            if scoped_arg is not None and scoped_arg.layout_version == LAYOUT_VERSION
+            else index.rebuild(**rebuild_kwargs)
+        )
+        rebuild_summary = summary.to_dict()
     if scoped.layout_version == LAYOUT_VERSION and not allow_all_projects:
         try:
             entries = _query_scoped_index(

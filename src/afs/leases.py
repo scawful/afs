@@ -26,6 +26,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -285,15 +286,60 @@ def acquire(
         return metadata
 
 
-def _remove(path: Path) -> None:
-    entries = set(os.listdir(path))
+def _metadata_matches(
+    meta: dict[str, Any] | None, *, expected_token: str = "", expected_owner: str = ""
+) -> bool:
+    if not meta or meta.get("malformed"):
+        return False
+    if expected_token and meta.get("token") != expected_token:
+        return False
+    if expected_owner and meta.get("owner") != expected_owner:
+        return False
+    return True
+
+
+def _remove(path: Path, *, expected_token: str = "", expected_owner: str = "") -> bool:
+    if path.is_symlink():
+        raise RuntimeError(f"lease path is a symbolic link: {path}")
+    if (expected_token or expected_owner) and not _metadata_matches(
+        _read_metadata(path),
+        expected_token=expected_token,
+        expected_owner=expected_owner,
+    ):
+        return False
+    try:
+        entries = set(os.listdir(path))
+    except FileNotFoundError:
+        return False
     if entries - LEASE_FILES:
         raise RuntimeError(
             f"lease directory has unexpected entries: {sorted(entries - LEASE_FILES)}"
         )
-    (path / "metadata.json").unlink(missing_ok=True)
-    (path / "owner").unlink(missing_ok=True)
-    path.rmdir()
+    graveyard = path.with_name(f".{path.name}.removing-{uuid.uuid4().hex}")
+    try:
+        os.rename(path, graveyard)
+    except FileNotFoundError:
+        return False
+    moved_meta = _read_metadata(graveyard)
+    moved_entries = set(os.listdir(graveyard))
+    unexpected = moved_entries - LEASE_FILES
+    matched = (not expected_token and not expected_owner) or _metadata_matches(
+        moved_meta,
+        expected_token=expected_token,
+        expected_owner=expected_owner,
+    )
+    if not matched or unexpected:
+        with suppress(OSError):
+            os.rename(graveyard, path)
+        if matched and unexpected:
+            raise RuntimeError(
+                f"lease directory has unexpected entries: {sorted(unexpected)}"
+            )
+        return False
+    (graveyard / "metadata.json").unlink(missing_ok=True)
+    (graveyard / "owner").unlink(missing_ok=True)
+    graveyard.rmdir()
+    return True
 
 
 def release(path: Path, *, token: str = "", owner: str = "") -> dict[str, Any]:
@@ -310,7 +356,13 @@ def release(path: Path, *, token: str = "", owner: str = "") -> dict[str, Any]:
         return {"released": False, "reason": "token does not match", "state": state}
     if owner and meta.get("owner") != owner:
         return {"released": False, "reason": "owner does not match", "state": state}
-    _remove(path)
+    expected_token = token or str(meta.get("token") or "")
+    if not _remove(path, expected_token=expected_token, expected_owner=owner):
+        return {
+            "released": False,
+            "reason": "lease changed concurrently",
+            "state": inspect(path, scan_workers=False),
+        }
     return {"released": True, "state": state}
 
 
@@ -325,7 +377,14 @@ def reclaim(path: Path, *, apply: bool = False) -> dict[str, Any]:
             "state": state,
         }
     if apply:
-        _remove(path)
+        expected_token = str((state.get("metadata") or {}).get("token") or "")
+        if not _remove(path, expected_token=expected_token):
+            return {
+                "reclaimed": False,
+                "applied": True,
+                "reason": "lease changed concurrently",
+                "state": inspect(path),
+            }
     return {"reclaimed": apply, "applied": apply, "state": state}
 
 

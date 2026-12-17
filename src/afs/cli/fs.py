@@ -253,11 +253,15 @@ def fs_push_command(args: argparse.Namespace) -> int:
         content, digest = access.fs.read_text_with_hash(
             mount, args.relative_path, errors="strict", preserve_newlines=True
         )
+        remote_common = bool(
+            getattr(args, "remote_common", False)
+            or (getattr(args, "common", False) and not args.remote_project)
+        )
         result = push_text(
             content, host=args.host, mount=args.destination_mount or mount.value,
             destination=args.destination or args.relative_path, if_match=args.if_match,
             context_root=args.remote_context_root, project_path=args.remote_project,
-            remote_afs=args.remote_afs, mkdirs=args.mkdirs,
+            remote_afs=args.remote_afs, mkdirs=args.mkdirs, common=remote_common,
         )
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(str(exc))
@@ -596,6 +600,11 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     fs_push.add_argument("--if-match", required=True, help="Destination SHA-256 or missing.")
     fs_push.add_argument("--remote-context-root", required=True)
     fs_push.add_argument("--remote-project", help="Registered project path for a v2 destination.")
+    fs_push.add_argument(
+        "--remote-common",
+        action="store_true",
+        help="Write to the shared common scope on a v2 destination (defaults to --common unless --remote-project is set).",
+    )
     fs_push.add_argument("--remote-afs", default="afs", help="Remote AFS executable path.")
     fs_push.add_argument("--mkdirs", action="store_true")
     fs_push.add_argument("--json", action="store_true")

@@ -9,18 +9,22 @@ import re
 import stat
 import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .agent_scope import assert_mount_allowed
+from .agents.guardrails import file_lock
 from .context_layout import LAYOUT_VERSION, detect_layout_version
 from .context_paths import resolve_mount_root
 from .models import MountType
 from .path_safety import assert_no_linklike_components
 
 _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_TERMINAL_STATUSES = frozenset({"done", "failed", "abandoned"})
 
 
 def _now_iso() -> str:
@@ -293,6 +297,14 @@ class AgentRunStore:
         runs.sort(key=lambda item: item.updated_at or item.started_at, reverse=True)
         return runs[:limit] if limit > 0 else runs
 
+    @contextmanager
+    def _run_lock(self, safe_id: str) -> Iterator[None]:
+        root = self._ensure_root()
+        lock_base = root / f".{safe_id}"
+        assert_no_linklike_components(root / f".{safe_id}.lock", boundary=root)
+        with file_lock(lock_base):
+            yield
+
     def record_event(
         self,
         run_id: str,
@@ -301,20 +313,26 @@ class AgentRunStore:
         summary: str = "",
         data: dict[str, Any] | None = None,
     ) -> AgentRun:
-        run = self.get(run_id)
-        if run is None:
+        safe_id = self._validate_run_id(run_id)
+        if self.get(safe_id) is None:
             raise FileNotFoundError(f"Agent run not found: {run_id}")
-        now = _now_iso()
-        run.events.append(
-            {
-                "at": now,
-                "type": event_type,
-                "summary": summary,
-                "data": data or {},
-            }
-        )
-        run.updated_at = now
-        return self._write(run)
+        with self._run_lock(safe_id):
+            run = self.get(safe_id)
+            if run is None:
+                raise FileNotFoundError(f"Agent run not found: {run_id}")
+            if run.status in _TERMINAL_STATUSES:
+                raise ValueError(f"Agent run {run_id} is already {run.status}")
+            now = _now_iso()
+            run.events.append(
+                {
+                    "at": now,
+                    "type": event_type,
+                    "summary": summary,
+                    "data": data or {},
+                }
+            )
+            run.updated_at = now
+            return self._write(run)
 
     def finish(
         self,
@@ -327,23 +345,29 @@ class AgentRunStore:
         verification: builtins.list[dict[str, Any]] | None = None,
         handoff_path: str = "",
     ) -> AgentRun:
-        if status not in {"done", "failed", "abandoned"}:
+        if status not in _TERMINAL_STATUSES:
             raise ValueError("status must be done, failed, or abandoned")
-        run = self.get(run_id)
-        if run is None:
+        safe_id = self._validate_run_id(run_id)
+        if self.get(safe_id) is None:
             raise FileNotFoundError(f"Agent run not found: {run_id}")
-        now = _now_iso()
-        run.status = status
-        run.summary = summary
-        if files_changed:
-            run.files_changed.extend(files_changed)
-        if commands:
-            run.commands.extend(commands)
-        if verification:
-            run.verification.extend(verification)
-        if handoff_path:
-            run.handoff_path = handoff_path
-        run.finished_at = now
-        run.updated_at = now
-        run.events.append({"at": now, "type": "finish", "summary": summary, "status": status})
-        return self._write(run)
+        with self._run_lock(safe_id):
+            run = self.get(safe_id)
+            if run is None:
+                raise FileNotFoundError(f"Agent run not found: {run_id}")
+            if run.status in _TERMINAL_STATUSES:
+                raise ValueError(f"Agent run {run_id} is already {run.status}")
+            now = _now_iso()
+            run.status = status
+            run.summary = summary
+            if files_changed:
+                run.files_changed.extend(files_changed)
+            if commands:
+                run.commands.extend(commands)
+            if verification:
+                run.verification.extend(verification)
+            if handoff_path:
+                run.handoff_path = handoff_path
+            run.finished_at = now
+            run.updated_at = now
+            run.events.append({"at": now, "type": "finish", "summary": summary, "status": status})
+            return self._write(run)
