@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "afs://schemas/v1/review/comments",
+  "title": "AFS Review Comments v1",
+  "description": "Line-anchored worktree diff review comments for structured handoffs between agents and editors (Relay, agent-bridge, plan-review).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "patch_hash",
+    "comments"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "patch_hash": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Digest or revision identifier for the patch/diff being reviewed."
+    },
+    "repo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$"
+    },
+    "base_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{7,64}$"
+    },
+    "head_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{7,64}$"
+    },
+    "target_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$"
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$",
+      "description": "Originating tool or editor (e.g. relay, agent-bridge, plan-review, agent)."
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 8192,
+      "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+    },
+    "comments": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "anchor",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "anchor": {
+            "type": "object",
+            "required": [
+              "file"
+            ],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$"
+              },
+              "line": {
+                "type": ["integer", "null"],
+                "minimum": 1
+              },
+              "end_line": {
+                "type": ["integer", "null"],
+                "minimum": 1
+              },
+              "side": {
+                "type": "string",
+                "enum": ["new", "old", "context"],
+                "default": "new"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "excerpt": {
+                "type": "string",
+                "maxLength": 2048,
+                "pattern": "^[^\\u0000\\uD800-\\uDFFF]*$"
+              }
+            },
+            "additionalProperties": false
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+            "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["note", "suggestion", "low", "medium", "high", "critical"],
+            "default": "note"
+          },
+          "resolved": {
+            "type": "boolean",
+            "default": false
+          },
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000\\uD800-\\uDFFF]*$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -107,6 +107,7 @@ where = ["src"]
 "afs" = ["bundled_skills/*/SKILL.md"]
 "afs.protocols.optimization.v1" = ["*.json"]
 "afs.protocols.execution.v1" = ["*.json"]
+"afs.protocols.review.v1" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

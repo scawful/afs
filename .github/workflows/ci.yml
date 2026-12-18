@@ -314,6 +314,7 @@ jobs:
           v1/optimization/evaluation
           v1/optimization/policy
           v1/optimization/decision
+          v1/review/comments
         )
         for schema in "${schemas[@]}"; do
           /tmp/afs-wheel-smoke/bin/afs schema show "$schema" \
