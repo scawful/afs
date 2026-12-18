@@ -22,6 +22,7 @@ _PROTOCOL_SCHEMA_FILES: dict[str, tuple[str, str]] = {
         "evaluation.schema.json",
     ),
     "v1/optimization/policy": ("afs.protocols.optimization.v1", "policy.schema.json"),
+    "v1/review/comments": ("afs.protocols.review.v1", "comments.schema.json"),
 }
 
 
