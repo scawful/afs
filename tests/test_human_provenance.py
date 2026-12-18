@@ -198,3 +198,43 @@ def test_windows_console_backend_uses_conin_and_conout(monkeypatch) -> None:
     monkeypatch.setattr(builtins, "open", fake_open)
     assert provenance.default_terminal_reader()("prompt: ") == "confirmed"
     assert output.getvalue() == "prompt: "
+
+
+def test_confirmation_channel_allowlist_defaults_strictly_and_supports_registration() -> None:
+    assert provenance.allowed_confirmation_channels() == frozenset({"controlling_terminal"})
+    assert provenance.is_allowed_confirmation_channel("controlling_terminal") is True
+    assert provenance.is_allowed_confirmation_channel("ide_modal") is False
+
+    scope = provenance.decision_scope("test", "approve", "req-modal")
+    with pytest.raises(ValueError, match="not registered"):
+        provenance.HumanDecisionBroker(channel="ide_modal")
+
+    with pytest.raises(ValueError, match="cannot override"):
+        provenance.register_confirmation_channel("controlling_terminal", lambda: (lambda _p: "x"))
+    with pytest.raises(ValueError, match="cannot unregister"):
+        provenance.unregister_confirmation_channel("controlling_terminal")
+
+    provenance.register_confirmation_channel("ide_modal", lambda: (lambda _prompt: "token-ok"))
+    assert "ide_modal" in provenance.allowed_confirmation_channels()
+
+    broker = provenance.HumanDecisionBroker(channel="ide_modal")
+    auth = broker.confirm_token("token-ok", "Confirm?", scope=scope)
+    assert auth is not None
+    assert auth.confirmed_via == "ide_modal"
+    assert provenance.is_human_authorization(auth, scope=scope) is True
+    # Caller narrowing cannot expand beyond broker allowlist, only restrict.
+    assert (
+        provenance.is_human_authorization(
+            auth, scope=scope, allowed_channels=("controlling_terminal",)
+        )
+        is False
+    )
+    assert (
+        provenance.is_human_authorization(auth, scope=scope, allowed_channels=("ide_modal",))
+        is True
+    )
+
+    # Unregistering fails closed for both verification and new minting.
+    assert provenance.unregister_confirmation_channel("ide_modal") is True
+    assert provenance.is_human_authorization(auth, scope=scope) is False
+    assert broker.confirm_token("token-ok", "Confirm?", scope=scope) is None

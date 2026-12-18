@@ -23,12 +23,15 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -52,7 +55,12 @@ _PAYLOAD_TEXT_KEYS = ("text", "message", "summary", "ask")
 
 
 def add_hook_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--host", required=True, choices=HOOK_HOSTS, help="Hook host harness.")
+    parser.add_argument(
+        "--host",
+        required=True,
+        choices=registered_hook_hosts(),
+        help="Hook host harness.",
+    )
     parser.add_argument(
         "--event",
         choices=HOOK_EVENTS,
@@ -428,6 +436,33 @@ def addresses_host(to: str | None, host: str) -> bool:
     return False
 
 
+def _resolve_binary(
+    explicit: str | None,
+    *,
+    env_vars: Sequence[str],
+    binary_name: str,
+    standard_paths: Sequence[Path] = (),
+) -> str | None:
+    if explicit:
+        return explicit
+    for env_name in env_vars:
+        override = os.environ.get(env_name, "").strip()
+        if override:
+            expanded = Path(override).expanduser()
+            if expanded.is_file() and os.access(expanded, os.X_OK):
+                return str(expanded)
+            resolved = shutil.which(override)
+            if resolved:
+                return resolved
+    on_path = shutil.which(binary_name)
+    if on_path:
+        return on_path
+    for candidate in standard_paths:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def ring_codex(
     bus: MessageBus,
     message: Message,
@@ -449,7 +484,11 @@ def ring_codex(
     if not sessions:
         return {"status": "skipped", "reason": "no codex thread recorded for this scope"}
     thread = str(sessions[0]["session_id"])
-    binary = codex_bin or shutil.which("codex")
+    binary = _resolve_binary(
+        codex_bin,
+        env_vars=("AFS_DOORBELL_CODEX_BIN", "AFS_CODEX_BIN"),
+        binary_name="codex",
+    )
     if not binary:
         return {"status": "skipped", "reason": "codex CLI not found on PATH", "thread": thread}
     text = (
@@ -474,21 +513,16 @@ def ring_codex(
 
 
 def _default_agy_binary(explicit: str | None = None) -> str | None:
-    if explicit:
-        return explicit
-    on_path = shutil.which("agy")
-    if on_path:
-        return on_path
-    candidates = [
-        Path.home() / "src" / "config" / "dotfiles" / "bin" / "agy",
-        Path.home() / ".gemini" / "antigravity" / "bin" / "agy",
-        Path("/opt/homebrew/bin/agy"),
-        Path("/usr/local/bin/agy"),
-    ]
-    for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
+    return _resolve_binary(
+        explicit,
+        env_vars=("AFS_DOORBELL_AGY_BIN", "AFS_AGY_BIN"),
+        binary_name="agy",
+        standard_paths=(
+            Path.home() / ".gemini" / "antigravity" / "bin" / "agy",
+            Path("/opt/homebrew/bin/agy"),
+            Path("/usr/local/bin/agy"),
+        ),
+    )
 
 
 def _latest_agy_conversation_id(summary_db: Path | None = None) -> str | None:
@@ -571,6 +605,278 @@ def ring_agy(
     return {"status": "rang", "host": "agy", "thread": thread, "pid": proc.pid}
 
 
+HostRingerFn = Callable[..., dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class HostRingerEntry:
+    """Registered doorbell ringer for one host family."""
+
+    host: str
+    ringer: HostRingerFn
+    aliases: tuple[str, ...] = ()
+    kind: str = "active"  # "active" or "hook"
+
+
+def _ring_hook_host(host: str, bus: MessageBus, _message: Message, **_options: Any) -> dict[str, Any]:
+    live_count = len(bus.live_sessions(host))
+    return {
+        "host": host,
+        "status": "queued_for_hook",
+        "live_sessions": live_count,
+        "reason": f"queued for next {host} hook digest ({live_count} recorded session(s))",
+    }
+
+
+def _ring_codex_adapter(
+    bus: MessageBus,
+    message: Message,
+    *,
+    codex_bin: str | None = None,
+    resume: bool = False,
+    timeout: float = RING_TIMEOUT_SECONDS,
+    **_options: Any,
+) -> dict[str, Any]:
+    return {
+        "host": "codex",
+        **ring_codex(bus, message, codex_bin=codex_bin, resume=resume, timeout=timeout),
+    }
+
+
+def _ring_agy_adapter(
+    bus: MessageBus,
+    message: Message,
+    *,
+    agy_bin: str | None = None,
+    summary_db: Path | None = None,
+    spawn_agy: bool = True,
+    **_options: Any,
+) -> dict[str, Any]:
+    return ring_agy(bus, message, agy_bin=agy_bin, summary_db=summary_db, spawn=spawn_agy)
+
+
+def _make_command_ringer(host: str, argv_template: Sequence[str]) -> HostRingerFn:
+    """Build a safe argv-only subprocess ringer for an env-configured host."""
+    template = tuple(str(part) for part in argv_template if str(part))
+
+    def _ring(
+        bus: MessageBus,
+        message: Message,
+        *,
+        timeout: float = RING_TIMEOUT_SECONDS,
+        **_options: Any,
+    ) -> dict[str, Any]:
+        if message.msg_type not in URGENT_TYPES:
+            return {
+                "host": host,
+                "status": "skipped",
+                "reason": f"message type {message.msg_type} does not ring (request, blocker, or ask only)",
+            }
+        if not template:
+            return {"host": host, "status": "skipped", "reason": f"empty command template for {host}"}
+        sessions = bus.live_sessions(host)
+        thread = str(sessions[0]["session_id"]) if sessions else ""
+        values = {
+            "host": host,
+            "thread": thread,
+            "session_id": thread,
+            "message_id": message.id,
+            "from_agent": message.from_agent,
+            "to": message.to or "",
+            "summary": _first_line(message.payload),
+        }
+        try:
+            command = [part.format_map(values) for part in template]
+        except (KeyError, ValueError) as exc:
+            return {"host": host, "status": "failed", "error": f"invalid ringer template: {exc}"}
+        executable = _resolve_binary(None, env_vars=(), binary_name=command[0])
+        if not executable:
+            expanded = Path(command[0]).expanduser()
+            if expanded.is_file() and os.access(expanded, os.X_OK):
+                executable = str(expanded)
+        if not executable:
+            return {
+                "host": host,
+                "status": "skipped",
+                "reason": f"{command[0]} CLI not found on PATH",
+                **({"thread": thread} if thread else {}),
+            }
+        command[0] = executable
+        try:
+            completed = subprocess.run(
+                command, capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {
+                "host": host,
+                "status": "failed",
+                "error": str(exc),
+                **({"thread": thread} if thread else {}),
+            }
+        return {
+            "host": host,
+            "status": "rang" if completed.returncode == 0 else "failed",
+            "returncode": completed.returncode,
+            "stderr": completed.stderr.strip()[-500:],
+            **({"thread": thread} if thread else {}),
+        }
+
+    return _ring
+
+
+def _default_host_ringers() -> dict[str, HostRingerEntry]:
+    return {
+        "codex": HostRingerEntry(host="codex", ringer=_ring_codex_adapter, kind="active"),
+        "agy": HostRingerEntry(
+            host="agy",
+            ringer=_ring_agy_adapter,
+            aliases=("antigravity",),
+            kind="active",
+        ),
+        "claude": HostRingerEntry(
+            host="claude",
+            ringer=lambda bus, message, **opts: _ring_hook_host("claude", bus, message, **opts),
+            kind="hook",
+        ),
+        "cursor": HostRingerEntry(
+            host="cursor",
+            ringer=lambda bus, message, **opts: _ring_hook_host("cursor", bus, message, **opts),
+            kind="hook",
+        ),
+    }
+
+
+_RINGER_LOCK = threading.Lock()
+_HOST_RINGERS: dict[str, HostRingerEntry] = _default_host_ringers()
+
+
+def _normalize_agent_name(name: str) -> str:
+    # Lazy: keep the hook fast path free of message-store imports.
+    from .message_store import normalize_agent_name
+
+    return normalize_agent_name(name)
+
+
+def register_host_ringer(
+    host: str,
+    ringer: HostRingerFn,
+    *,
+    aliases: Sequence[str] = (),
+    kind: str = "active",
+    replace: bool = True,
+) -> None:
+    """Register a pluggable doorbell ringer for *host* (and optional *aliases*)."""
+    normalized = _normalize_agent_name(host)
+    if not normalized:
+        raise ValueError("host name must be non-empty")
+    if not callable(ringer):
+        raise TypeError("ringer must be callable")
+    if kind not in {"active", "hook"}:
+        raise ValueError("ringer kind must be 'active' or 'hook'")
+    clean_aliases = tuple(
+        alias for raw in aliases if (alias := _normalize_agent_name(raw)) and alias != normalized
+    )
+    with _RINGER_LOCK:
+        if not replace and normalized in _HOST_RINGERS:
+            raise ValueError(f"host ringer already registered: {normalized}")
+        _HOST_RINGERS[normalized] = HostRingerEntry(
+            host=normalized,
+            ringer=ringer,
+            aliases=clean_aliases,
+            kind=kind,
+        )
+
+
+def unregister_host_ringer(host: str) -> bool:
+    """Remove a registered doorbell ringer by host name."""
+    normalized = _normalize_agent_name(host)
+    with _RINGER_LOCK:
+        return _HOST_RINGERS.pop(normalized, None) is not None
+
+
+def reset_host_ringers() -> None:
+    """Restore the built-in default doorbell ringer registry."""
+    with _RINGER_LOCK:
+        _HOST_RINGERS.clear()
+        _HOST_RINGERS.update(_default_host_ringers())
+
+
+def _env_host_ringers() -> dict[str, HostRingerEntry]:
+    """Load optional env-configured command ringers (JSON or per-host env vars)."""
+    configured: dict[str, HostRingerEntry] = {}
+    raw_json = os.environ.get("AFS_DOORBELL_RINGERS", "").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+        except json.JSONDecodeError:
+            logger.warning("Ignoring invalid JSON in AFS_DOORBELL_RINGERS")
+            parsed = None
+        if isinstance(parsed, dict):
+            for raw_host, raw_cmd in parsed.items():
+                if not isinstance(raw_host, str):
+                    continue
+                host = _normalize_agent_name(raw_host)
+                if not host:
+                    continue
+                argv: list[str]
+                if isinstance(raw_cmd, str):
+                    try:
+                        argv = shlex.split(raw_cmd)
+                    except ValueError:
+                        continue
+                elif isinstance(raw_cmd, list) and all(isinstance(item, str) for item in raw_cmd):
+                    argv = list(raw_cmd)
+                else:
+                    continue
+                if argv:
+                    configured[host] = HostRingerEntry(
+                        host=host,
+                        ringer=_make_command_ringer(host, argv),
+                        kind="active",
+                    )
+    prefix = "AFS_DOORBELL_RINGER_"
+    for env_key, env_val in os.environ.items():
+        if not env_key.startswith(prefix) or not env_val.strip():
+            continue
+        host = _normalize_agent_name(env_key[len(prefix) :])
+        if not host:
+            continue
+        try:
+            argv = shlex.split(env_val)
+        except ValueError:
+            continue
+        if argv:
+            configured[host] = HostRingerEntry(
+                host=host,
+                ringer=_make_command_ringer(host, argv),
+                kind="active",
+            )
+    return configured
+
+
+def registered_host_ringers() -> dict[str, HostRingerEntry]:
+    """Return all active doorbell ringers (programmatic + env-configured overrides)."""
+    with _RINGER_LOCK:
+        merged = dict(_HOST_RINGERS)
+    merged.update(_env_host_ringers())
+    return merged
+
+
+def registered_hook_hosts() -> tuple[str, ...]:
+    """Return host names accepted by ``afs messages hook --host``."""
+    seen: list[str] = list(HOOK_HOSTS)
+    for host in registered_host_ringers():
+        if host not in seen:
+            seen.append(host)
+    return tuple(seen)
+
+
+def _entry_matches_recipient(to: str | None, entry: HostRingerEntry) -> bool:
+    if addresses_host(to, entry.host):
+        return True
+    return any(addresses_host(to, alias) for alias in entry.aliases)
+
+
 def ring_recipients(
     bus: MessageBus,
     message: Message,
@@ -579,26 +885,36 @@ def ring_recipients(
     agy_bin: str | None = None,
     resume: bool = False,
     spawn_agy: bool = True,
+    **options: Any,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Ring targeted agent harnesses and return (primary_ring, all_rings)."""
-    primary_codex = ring_codex(bus, message, codex_bin=codex_bin, resume=resume)
+    """Ring targeted agent harnesses through the host-ringer registry."""
+    ringers = registered_host_ringers()
+    call_options: dict[str, Any] = {
+        "codex_bin": codex_bin,
+        "agy_bin": agy_bin,
+        "resume": resume,
+        "spawn_agy": spawn_agy,
+        **options,
+    }
     rings: list[dict[str, Any]] = []
+    codex_result: dict[str, Any] | None = None
 
-    if addresses_host(message.to, "codex"):
-        rings.append({"host": "codex", **primary_codex})
-    if addresses_host(message.to, "agy") or addresses_host(message.to, "antigravity"):
-        rings.append(ring_agy(bus, message, agy_bin=agy_bin, spawn=spawn_agy))
-    for hook_host in ("claude", "cursor"):
-        if addresses_host(message.to, hook_host):
-            live_count = len(bus.live_sessions(hook_host))
-            rings.append(
-                {
-                    "host": hook_host,
-                    "status": "queued_for_hook",
-                    "live_sessions": live_count,
-                    "reason": f"queued for next {hook_host} hook digest ({live_count} recorded session(s))",
-                }
-            )
+    for host, entry in ringers.items():
+        if not _entry_matches_recipient(message.to, entry):
+            continue
+        try:
+            result = entry.ringer(bus, message, **call_options)
+        except Exception as exc:  # noqa: BLE001 - pluggable host ringer boundary; fail open
+            logger.warning("Host ringer %r failed: %s", host, exc)
+            result = {"host": host, "status": "failed", "error": str(exc)}
+        else:
+            if not isinstance(result, dict):
+                result = {"host": host, "status": "failed", "error": "ringer returned non-dict"}
+            elif "host" not in result:
+                result = {"host": host, **result}
+        rings.append(result)
+        if host == "codex":
+            codex_result = result
 
     from .hivemind import BROADCAST_RECIPIENTS, normalize_agent_name
 
@@ -606,7 +922,7 @@ def ring_recipients(
         (message.to or "").strip().lower() in BROADCAST_RECIPIENTS
     )
     if is_broadcast and not rings:
-        counts = {host: len(bus.live_sessions(host)) for host in HOOK_HOSTS}
+        counts = {host: len(bus.live_sessions(host)) for host in registered_hook_hosts()}
         rings.append(
             {
                 "host": "all",
@@ -616,12 +932,15 @@ def ring_recipients(
             }
         )
 
-    primary = primary_codex
-    if primary_codex.get("status") == "skipped":
-        for candidate in rings:
-            if candidate.get("status") != "skipped":
-                primary = candidate
-                break
+    if codex_result is not None and codex_result.get("status") != "skipped":
+        primary = codex_result
+    else:
+        primary = next(
+            (candidate for candidate in rings if candidate.get("status") != "skipped"),
+            codex_result
+            if codex_result is not None
+            else ring_codex(bus, message, codex_bin=codex_bin, resume=resume),
+        )
     return primary, rings
 
 

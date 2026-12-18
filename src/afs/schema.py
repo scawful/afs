@@ -318,9 +318,19 @@ class HooksConfig:
     task_progress: list[str] = field(default_factory=list)
     task_completed: list[str] = field(default_factory=list)
     task_failed: list[str] = field(default_factory=list)
+    verification_recorded: list[str] = field(default_factory=list)
+    timeout_seconds: float | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> HooksConfig:
+        raw_timeout = data.get("timeout_seconds")
+        timeout_seconds: float | None = None
+        if (
+            isinstance(raw_timeout, (int, float))
+            and not isinstance(raw_timeout, bool)
+            and raw_timeout > 0
+        ):
+            timeout_seconds = float(raw_timeout)
         return cls(
             before_context_read=_as_str_list(data.get("before_context_read")),
             after_context_write=_as_str_list(data.get("after_context_write")),
@@ -335,6 +345,8 @@ class HooksConfig:
             task_progress=_as_str_list(data.get("task_progress")),
             task_completed=_as_str_list(data.get("task_completed")),
             task_failed=_as_str_list(data.get("task_failed")),
+            verification_recorded=_as_str_list(data.get("verification_recorded")),
+            timeout_seconds=timeout_seconds,
         )
 
 

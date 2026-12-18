@@ -87,6 +87,8 @@ _HARD_DENY_GLOBS = (
     "service-account*.json",
     "*.sqlite-wal",
     "*.sqlite-shm",
+    "events_*.jsonl",
+    "events_*.jsonl.gz",
 )
 _SECRET_CONTENT = re.compile(
     r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|"
@@ -94,10 +96,69 @@ _SECRET_CONTENT = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _WORD = re.compile(r"[A-Za-z0-9_./:-]+")
+_TOKEN_SPLIT = re.compile(r"[a-z0-9]+")
+_CODE_SYMBOL = re.compile(
+    r"(?m)^(?:\s*)(?:class|def|enum|struct|func|function|fn|interface|trait)\s+"
+    r"([A-Za-z_][A-Za-z0-9_]*)"
+)
 _SYMBOL = re.compile(
     r"(?m)^(?:\s*)(?:class|def|enum|struct|func|function|fn|interface|trait)\s+"
     r"([A-Za-z_][A-Za-z0-9_]*)|^#{1,6}\s+(.+?)\s*$"
 )
+_ORG_TITLE = re.compile(r"(?im)^#\+title:\s*(.+?)\s*$")
+_ORG_HEADING = re.compile(r"(?m)^\*{1,6}\s+(.+?)\s*$")
+_ASSOCIATION_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "no",
+        "not",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "with",
+    }
+)
+_RRF_SIGNAL_WEIGHTS: dict[str, float] = {
+    "text": 1.0,
+    "semantic": 1.0,
+    "exact": 1.0,
+    "symbol": 0.25,
+    "path": 0.20,
+    "project": 0.10,
+}
+_COVERAGE_SCALED_SIGNALS = frozenset({"path", "symbol", "project"})
+_AFS_CATEGORIES = frozenset(
+    {"knowledge", "memory", "scratchpad", "history", "human", "tools"}
+)
+_EPHEMERAL_SUBDIRS = frozenset({"handoffs", "archive"})
+_CATEGORY_AUTHORITY: dict[str, float] = {
+    "knowledge": 1.15,
+    "memory": 1.0,
+    "human": 1.0,
+    "tools": 0.90,
+    "scratchpad": 0.70,
+    "history": 0.55,
+}
+_EPHEMERAL_AUTHORITY = 0.60
+_JSONL_AUTHORITY = 0.65
+_VOLATILE_JSONL_AUTHORITY = 0.50
 
 
 @dataclass(frozen=True)
@@ -113,9 +174,33 @@ class SourcePolicy:
     exclude_globs: tuple[str, ...] = ()
     respect_gitignore: bool = True
     allow_hidden: bool = False
+    allow_broad_root: bool = False
     never_index: tuple[str, ...] = ()
     never_embed: tuple[str, ...] = ()
     sensitivity_prefixes: tuple[str, ...] = ()
+
+
+def is_hard_denied_filename(name: str) -> bool:
+    """Return True when a filename matches the built-in hard-deny secret/log globs."""
+    normalized = name.strip().lower()
+    if not normalized:
+        return False
+    return any(fnmatch.fnmatch(normalized, pattern.lower()) for pattern in _HARD_DENY_GLOBS)
+
+
+def is_unsafe_crawl_root(path: Path) -> bool:
+    """Return True for broad roots (filesystem root or user home) unsafe to crawl."""
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return True
+    if resolved == resolved.parent:
+        return True
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    return home is not None and resolved == home
 
 
 @dataclass(frozen=True)
@@ -176,6 +261,7 @@ class HybridSearchHit:
     line_start: int
     line_end: int
     signals: dict[str, dict[str, float | int]] = field(default_factory=dict)
+    authority: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -190,6 +276,7 @@ class HybridSearchHit:
             "line_start": self.line_start,
             "line_end": self.line_end,
             "signals": self.signals,
+            "authority": self.authority,
         }
 
 
@@ -539,6 +626,7 @@ class HybridSearchEngine:
         all_projects: bool = False,
         mode: str = "hybrid",
         top_k: int = 10,
+        max_chunks_per_doc: int = 1,
         query_embed_fn: Callable[[str], list[float]] | None = None,
         recreate_query_embedder: bool = False,
         required_scope_ids: Sequence[str] = (),
@@ -555,6 +643,7 @@ class HybridSearchEngine:
                 all_projects=all_projects,
                 mode=mode,
                 top_k=top_k,
+                max_chunks_per_doc=max_chunks_per_doc,
                 query_embed_fn=query_embed_fn,
                 recreate_query_embedder=recreate_query_embedder,
                 required_scope_ids=required_scope_ids,
@@ -570,6 +659,7 @@ class HybridSearchEngine:
         all_projects: bool = False,
         mode: str = "hybrid",
         top_k: int = 10,
+        max_chunks_per_doc: int = 1,
         query_embed_fn: Callable[[str], list[float]] | None = None,
         recreate_query_embedder: bool = False,
         required_scope_ids: Sequence[str] = (),
@@ -580,6 +670,8 @@ class HybridSearchEngine:
             raise ValueError("mode must be hybrid, text, semantic, or symbol")
         if top_k <= 0:
             raise ValueError("top_k must be positive")
+        if max_chunks_per_doc < 0:
+            raise ValueError("max_chunks_per_doc must be non-negative")
         allowed_scopes = _resolve_scopes(
             scope_ids,
             include_common=include_common,
@@ -642,7 +734,12 @@ class HybridSearchEngine:
             elif normalized_mode == "symbol":
                 ranks.update(_association_ranks(query, documents, include_project=False))
 
-        fused = _rrf_fuse(ranks, by_id, top_k=top_k)
+        fused = _rrf_fuse(
+            ranks,
+            by_id,
+            top_k=top_k,
+            max_chunks_per_doc=max_chunks_per_doc,
+        )
         return HybridSearchResponse(
             query=query,
             mode=normalized_mode,
@@ -937,14 +1034,15 @@ def _source_documents(
     if not chunks:
         result.skipped += 1
         return
+    lines = text.splitlines()
+    is_org = Path(relative_path).suffix.lower() == ".org"
     title = _title_for(relative_path, text)
-    symbols = " ".join(_extract_symbols(text))
-    project_terms = " ".join(
-        _dedupe([source.project_id or "", *(source.project_terms or ()), *Path(relative_path).parts])
-    )
+    project_terms = " ".join(_dedupe([source.project_id or "", *(source.project_terms or ())]))
     result.indexed_files += 1
     for index, (start, end, body) in enumerate(chunks):
         result.chunks_written += 1
+        chunk_source = "\n".join(lines[start - 1 : end])
+        symbols = " ".join(_extract_symbols(chunk_source, is_org=is_org))
         yield _DocumentRow(
             row_id=first_id + index,
             doc_id=_document_id(source, root, relative_path, index),
@@ -1062,12 +1160,18 @@ def hybrid_hit_blocked(
 ) -> bool:
     """Apply export rules to a hybrid hit using v1 and v2 path spellings."""
 
-    source = Path(hit.source_path)
-    relative_paths = [hit.relative_path]
-    try:
-        context_relative = source.resolve().relative_to(context_root.expanduser().resolve())
-    except (OSError, ValueError):
-        context_relative = None
+    source_value = hit.source_path.strip()
+    relative_value = hit.relative_path.strip()
+    if not source_value and not relative_value:
+        return False
+    source = Path(source_value or relative_value)
+    relative_paths = [relative_value] if relative_value else []
+    context_relative: Path | None = None
+    if source_value:
+        try:
+            context_relative = source.resolve().relative_to(context_root.expanduser().resolve())
+        except (OSError, ValueError):
+            context_relative = None
     if context_relative is not None:
         relative_paths.append(context_relative.as_posix())
         parts = context_relative.parts
@@ -1085,6 +1189,7 @@ def hybrid_hit_blocked(
     return SensitivityRuleSet.from_patterns(patterns).blocked(
         source,
         relative_paths=relative_paths,
+        include_absolute_fallback=bool(source_value),
     )
 
 
@@ -1193,6 +1298,10 @@ def _iter_safe_source_files(
     if not root.is_dir():
         result.errors.append(f"{root}: source is not a file or directory")
         return
+    if not source.policy.allow_broad_root and is_unsafe_crawl_root(root):
+        result.denied.append(f"{root}: broad home/filesystem root denied")
+        result.skipped += 1
+        return
     if is_default_index_excluded(root):
         result.skipped += 1
         return
@@ -1200,6 +1309,15 @@ def _iter_safe_source_files(
     gitignore = load_ignore_file(root / ".afsignore")
     if source.policy.respect_gitignore:
         gitignore.extend(load_ignore_file(root / ".gitignore"))
+    context_root_for_ignore: Path | None = None
+    context_ignore: list[tuple[str, bool]] = []
+    resolved_excluded = excluded_root.resolve()
+    if resolved_excluded.name == "search" and resolved_excluded.parent.name == ".afs":
+        candidate_context_root = resolved_excluded.parent.parent
+        if root != candidate_context_root and _is_within(root, candidate_context_root):
+            context_ignore = load_ignore_file(candidate_context_root / ".afsignore")
+            if context_ignore:
+                context_root_for_ignore = candidate_context_root
     hard_files = (
         source.policy.max_files_active if source.active else source.policy.max_files_inactive
     )
@@ -1229,6 +1347,14 @@ def _iter_safe_source_files(
                     for denied_root in excluded_source_roots
                 )
                 or ignore_matches(rel + "/", gitignore)
+                or (
+                    context_root_for_ignore is not None
+                    and _is_within(resolved, context_root_for_ignore)
+                    and ignore_matches(
+                        resolved.relative_to(context_root_for_ignore).as_posix() + "/",
+                        context_ignore,
+                    )
+                )
             ):
                 continue
             safe_dirs.append(dirname)
@@ -1249,6 +1375,16 @@ def _iter_safe_source_files(
             if any(
                 _is_within(resolved, denied_root)
                 for denied_root in excluded_source_roots
+            ):
+                result.skipped += 1
+                continue
+            if (
+                context_root_for_ignore is not None
+                and _is_within(resolved, context_root_for_ignore)
+                and ignore_matches(
+                    resolved.relative_to(context_root_for_ignore).as_posix(),
+                    context_ignore,
+                )
             ):
                 result.skipped += 1
                 continue
@@ -1291,8 +1427,7 @@ def _path_allowed(
         return False
     if _is_hidden(relative_path, policy):
         return False
-    name = path.name.lower()
-    if any(fnmatch.fnmatch(name, pattern.lower()) for pattern in _HARD_DENY_GLOBS):
+    if is_hard_denied_filename(path.name):
         return False
     if policy.exclude_globs and any(
         fnmatch.fnmatch(relative_path, pattern) for pattern in policy.exclude_globs
@@ -1377,7 +1512,22 @@ def _chunk_words(text: str, size: int, overlap: int) -> list[tuple[int, int, str
 
 
 def _title_for(relative_path: str, text: str) -> str:
-    for line in text.splitlines()[:20]:
+    lines = text.splitlines()
+    if Path(relative_path).suffix.lower() == ".org":
+        for line in lines[:30]:
+            match = _ORG_TITLE.match(line.strip())
+            if match:
+                title = match.group(1).strip()
+                if title:
+                    return title[:200]
+        for line in lines[:30]:
+            match = _ORG_HEADING.match(line.strip())
+            if match:
+                title = match.group(1).strip()
+                if title:
+                    return title[:200]
+        return Path(relative_path).stem[:200]
+    for line in lines[:20]:
         stripped = line.strip()
         if stripped.startswith("#"):
             title = stripped.lstrip("#").strip()
@@ -1386,8 +1536,22 @@ def _title_for(relative_path: str, text: str) -> str:
     return Path(relative_path).stem[:200]
 
 
-def _extract_symbols(text: str) -> list[str]:
+def _extract_symbols(text: str, *, is_org: bool = False) -> list[str]:
     symbols: list[str] = []
+    if is_org:
+        for match in _ORG_TITLE.finditer(text):
+            value = match.group(1).strip()
+            if value:
+                symbols.append(value[:120])
+        for match in _ORG_HEADING.finditer(text):
+            value = match.group(1).strip()
+            if value:
+                symbols.append(value[:120])
+        for match in _CODE_SYMBOL.finditer(text):
+            value = match.group(1).strip()
+            if value:
+                symbols.append(value[:120])
+        return _dedupe(symbols)[:200]
     for match in _SYMBOL.finditer(text):
         value = (match.group(1) or match.group(2) or "").strip()
         if value:
@@ -1548,41 +1712,158 @@ def _fts_rank(
     return rows
 
 
+def _tokenize_field(text: str, *, include_stems: bool = False) -> set[str]:
+    lowered = text.lower().strip()
+    if not lowered:
+        return set()
+    tokens = set(_TOKEN_SPLIT.findall(lowered))
+    if not include_stems:
+        for part in lowered.split():
+            tokens.add(part)
+            cleaned = part.strip(":;,()[]{}<>\"'`")
+            if cleaned:
+                tokens.add(cleaned)
+        return tokens
+    if " " not in lowered:
+        tokens.add(lowered)
+    parts = [part for part in lowered.replace("\\", "/").split("/") if part]
+    for idx, part in enumerate(parts):
+        tokens.add(part)
+        dot = part.rfind(".")
+        if dot > 0:
+            tokens.add(part[:dot])
+        if idx > 0:
+            tokens.add("/".join(parts[idx:]))
+    return tokens
+
+
+def _association_query_terms(terms: list[str]) -> list[str]:
+    filtered = [
+        term
+        for term in terms
+        if len(term) >= 2
+        and term not in _ASSOCIATION_STOPWORDS
+        and not (term.isdigit() and len(term) <= 2)
+    ]
+    return filtered or terms
+
+
+def _detect_context_category(document: _DocumentRow) -> tuple[str, bool]:
+    rel_norm = document.relative_path.replace("\\", "/").lower().strip("/")
+    src_norm = document.source_path.replace("\\", "/").lower().strip("/")
+    rel_parts = tuple(p for p in rel_norm.split("/") if p)
+    src_parts = tuple(p for p in src_norm.split("/") if p)
+    root_parts = (
+        src_parts[: -len(rel_parts)]
+        if rel_parts and len(rel_parts) <= len(src_parts)
+        else src_parts
+    )
+    if (
+        len(root_parts) >= 2
+        and root_parts[-1] == "common"
+        and root_parts[-2] in _AFS_CATEGORIES
+    ):
+        return root_parts[-2], True
+    if (
+        len(root_parts) >= 3
+        and root_parts[-2] == "projects"
+        and root_parts[-3] in _AFS_CATEGORIES
+    ):
+        return root_parts[-3], True
+    if root_parts and root_parts[-1] in _AFS_CATEGORIES:
+        project_tokens = set(_TOKEN_SPLIT.findall(document.project_terms.lower()))
+        if root_parts[-1] in project_tokens or (
+            len(root_parts) >= 2 and root_parts[-2] in {".context", "context"}
+        ):
+            return root_parts[-1], True
+    if root_parts and root_parts[-1] in {".context", "context"}:
+        if len(rel_parts) >= 2 and rel_parts[0] in _AFS_CATEGORIES:
+            return rel_parts[0], True
+        return "", True
+    return "", False
+
+
+def _authority_multiplier(document: _DocumentRow) -> float:
+    rel_norm = document.relative_path.replace("\\", "/").lower().strip("/")
+    category, in_context_root = _detect_context_category(document)
+    is_jsonl = rel_norm.endswith(".jsonl")
+    if category in {"scratchpad", "history"} and is_jsonl:
+        authority = _VOLATILE_JSONL_AUTHORITY
+    elif category in _CATEGORY_AUTHORITY:
+        authority = _CATEGORY_AUTHORITY[category]
+    elif is_jsonl:
+        authority = _JSONL_AUTHORITY
+    else:
+        authority = 1.0
+    if in_context_root:
+        slash = rel_norm.rfind("/")
+        if slash > 0 and any(
+            part in _EPHEMERAL_SUBDIRS for part in rel_norm[:slash].split("/")
+        ):
+            authority = min(authority, _EPHEMERAL_AUTHORITY)
+    return authority
+
+
 def _association_ranks(
     query: str, documents: list[_DocumentRow], *, include_project: bool
 ) -> dict[str, list[tuple[str, float]]]:
-    terms = [term.lower() for term in _query_terms(query)]
-    if not terms:
+    raw_terms = [term.lower() for term in _query_terms(query)]
+    if not raw_terms:
         return {
             "path": [],
             "symbol": [],
             "exact": [],
             **({"project": []} if include_project else {}),
         }
+    terms = _association_query_terms(raw_terms)
+    term_count = float(len(terms))
     ranks: dict[str, list[tuple[str, float]]] = {"path": [], "symbol": [], "exact": []}
     if include_project:
         ranks["project"] = []
-    normalized_query = " ".join(terms)
+    normalized_query = " ".join(raw_terms)
     for document in documents:
-        path = document.relative_path.lower()
-        symbols = document.symbols.lower().split()
-        project = f"{document.project_id or ''} {document.project_terms}".lower()
-        path_score = sum(term in path for term in terms)
-        symbol_score = sum(term in symbols for term in terms)
-        project_score = sum(term in project for term in terms)
+        path = document.relative_path.replace("\\", "/").lower()
+        path_hits = 0
+        if any(term in path for term in terms):
+            path_tokens = _tokenize_field(path, include_stems=True)
+            path_hits = sum(term in path_tokens for term in terms)
+
+        sym_lower = document.symbols.lower() if document.symbols else ""
+        symbol_hits = 0
+        if sym_lower and any(term in sym_lower for term in terms):
+            symbol_tokens = _tokenize_field(sym_lower)
+            symbol_hits = sum(term in symbol_tokens for term in terms)
+
+        project_hits = 0
+        if include_project and (document.project_id or document.project_terms):
+            project_lower = f"{document.project_id or ''} {document.project_terms}".lower()
+            if any(term in project_lower for term in terms):
+                project_tokens = _tokenize_field(project_lower)
+                project_hits = sum(term in project_tokens for term in terms)
+
+        basename = path.rsplit("/", 1)[-1]
+        dot = basename.rfind(".")
+        stem = basename[:dot] if dot > 0 else basename
         exact_score = float(
-            normalized_query == Path(path).stem.lower()
-            or normalized_query in symbols
+            normalized_query == stem
             or normalized_query == path
+            or (
+                bool(sym_lower)
+                and normalized_query in sym_lower
+                and normalized_query in sym_lower.split()
+            )
         )
-        if path_score:
-            ranks["path"].append((document.doc_id, float(path_score)))
-        if symbol_score:
-            ranks["symbol"].append((document.doc_id, float(symbol_score)))
+        if path_hits:
+            path_word_count = max(1, len(_TOKEN_SPLIT.findall(path)))
+            coverage = path_hits / term_count
+            precision = path_hits / path_word_count
+            ranks["path"].append((document.doc_id, coverage + 0.25 * precision))
+        if symbol_hits:
+            ranks["symbol"].append((document.doc_id, symbol_hits / term_count))
         if exact_score:
             ranks["exact"].append((document.doc_id, exact_score))
-        if include_project and project_score:
-            ranks["project"].append((document.doc_id, float(project_score)))
+        if include_project and project_hits:
+            ranks["project"].append((document.doc_id, project_hits / term_count))
     for items in ranks.values():
         items.sort(key=lambda item: (-item[1], item[0]))
     return ranks
@@ -1597,22 +1878,65 @@ def _rrf_fuse(
     documents: dict[str, _DocumentRow],
     *,
     top_k: int,
+    max_chunks_per_doc: int = 1,
 ) -> list[HybridSearchHit]:
     scores: dict[str, float] = {}
     signals: dict[str, dict[str, dict[str, float | int]]] = {}
     for signal_name in sorted(ranks):
-        for rank, (doc_id, raw_score) in enumerate(ranks[signal_name], start=1):
-            if doc_id not in documents:
+        base_weight = _RRF_SIGNAL_WEIGHTS.get(signal_name, 1.0)
+        seen_higher_files: set[tuple[str, str]] = set()
+        seen_at_score_files: set[tuple[str, str]] = set()
+        prev_score: float | None = None
+        score_rank = 1
+        for doc_id, raw_score in ranks[signal_name]:
+            document = documents.get(doc_id)
+            if document is None:
                 continue
-            scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (RRF_K + rank)
+            file_key = (document.scope_id, document.source_path)
+            if prev_score is None or raw_score != prev_score:
+                seen_higher_files.update(seen_at_score_files)
+                seen_at_score_files.clear()
+                score_rank = len(seen_higher_files) + 1
+                prev_score = raw_score
+            rank = score_rank
+            seen_at_score_files.add(file_key)
+            effective_weight = (
+                base_weight * min(1.0, raw_score)
+                if signal_name in _COVERAGE_SCALED_SIGNALS
+                else base_weight
+            )
+            scores[doc_id] = scores.get(doc_id, 0.0) + effective_weight / (RRF_K + rank)
             signals.setdefault(doc_id, {})[signal_name] = {
                 "rank": rank,
                 "score": raw_score,
+                "weight": effective_weight,
             }
-    ordered = sorted(scores, key=lambda doc_id: (-scores[doc_id], doc_id))[:top_k]
+
+    authorities: dict[str, float] = {}
+    for doc_id in scores:
+        authority = _authority_multiplier(documents[doc_id])
+        authorities[doc_id] = authority
+        scores[doc_id] *= authority
+
+    def _tie_break(doc_id: str) -> tuple[float, float, float, str]:
+        doc_signals = signals[doc_id]
+        text_score = float(doc_signals["text"]["score"]) if "text" in doc_signals else 0.0
+        sem_score = (
+            float(doc_signals["semantic"]["score"]) if "semantic" in doc_signals else 0.0
+        )
+        return (-scores[doc_id], -text_score, -sem_score, doc_id)
+
+    ordered = sorted(scores, key=_tie_break)
     results: list[HybridSearchHit] = []
+    chunks_per_file: dict[tuple[str, str], int] = {}
     for doc_id in ordered:
         document = documents[doc_id]
+        if max_chunks_per_doc > 0:
+            file_key = (document.scope_id, document.source_path)
+            count = chunks_per_file.get(file_key, 0)
+            if count >= max_chunks_per_doc:
+                continue
+            chunks_per_file[file_key] = count + 1
         results.append(
             HybridSearchHit(
                 doc_id=doc_id,
@@ -1626,8 +1950,11 @@ def _rrf_fuse(
                 line_start=document.line_start,
                 line_end=document.line_end,
                 signals=signals[doc_id],
+                authority=authorities[doc_id],
             )
         )
+        if len(results) >= top_k:
+            break
     return results
 
 

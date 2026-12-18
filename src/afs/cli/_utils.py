@@ -357,6 +357,9 @@ def write_config(path: Path, config: AFSConfig) -> None:
     hooks_table["task_progress"] = list(config.hooks.task_progress)
     hooks_table["task_completed"] = list(config.hooks.task_completed)
     hooks_table["task_failed"] = list(config.hooks.task_failed)
+    hooks_table["verification_recorded"] = list(config.hooks.verification_recorded)
+    if config.hooks.timeout_seconds is not None:
+        hooks_table["timeout_seconds"] = config.hooks.timeout_seconds
     doc["hooks"] = hooks_table
 
     # --- [[directories]] ---

@@ -151,26 +151,67 @@ def test_manager_applies_profile_mounts(tmp_path: Path) -> None:
     assert any(m.name.startswith("profile-registry-work") for m in global_mounts)
 
 
-def test_resolve_profile_does_not_auto_load_unrequested_extensions(tmp_path: Path) -> None:
+def test_resolve_profile_does_not_auto_load_when_auto_discover_disabled(tmp_path: Path) -> None:
     ext_root = tmp_path / "extensions"
     extension_dir = ext_root / "workspace_adapter_test"
     extension_dir.mkdir(parents=True)
     (extension_dir / "knowledge").mkdir()
     (extension_dir / "extension.toml").write_text(
-        "name = \"workspace_adapter_test\"\n"
-        "knowledge_mounts = [\"knowledge\"]\n",
+        'name = "workspace_adapter_test"\n'
+        'knowledge_mounts = ["knowledge"]\n',
         encoding="utf-8",
     )
 
     config = AFSConfig(
         general=GeneralConfig(context_root=tmp_path / "context"),
-        extensions=ExtensionsConfig(extension_dirs=[ext_root], auto_discover=True),
+        extensions=ExtensionsConfig(extension_dirs=[ext_root], auto_discover=False),
     )
 
     resolved = resolve_active_profile(config)
 
     assert resolved.enabled_extensions == []
     assert resolved.knowledge_mounts == []
+
+
+def test_resolve_profile_auto_discovers_extensions_and_includes_mcp_server_and_hooks(
+    tmp_path: Path,
+) -> None:
+    from afs.profiles import merge_extension_hooks
+    from afs.schema import HooksConfig
+
+    ext_root = tmp_path / "extensions"
+    extension_dir = ext_root / "auto_adapter"
+    extension_dir.mkdir(parents=True)
+    (extension_dir / "knowledge").mkdir()
+    (extension_dir / "extension.toml").write_text(
+        'name = "auto_adapter"\n'
+        'knowledge_mounts = ["knowledge"]\n'
+        'cli_modules = ["auto_adapter.cli"]\n'
+        'mcp_tools_module = "auto_adapter.tools"\n'
+        'mcp_server_module = "auto_adapter.server"\n'
+        "[hooks]\n"
+        'verification_recorded = ["ext-verify-hook"]\n',
+        encoding="utf-8",
+    )
+
+    config = AFSConfig(
+        general=GeneralConfig(context_root=tmp_path / "context"),
+        extensions=ExtensionsConfig(extension_dirs=[ext_root], auto_discover=True),
+        hooks=HooksConfig.from_dict({"verification_recorded": ["cfg-verify-hook"]}),
+    )
+
+    resolved = resolve_active_profile(config)
+
+    assert resolved.enabled_extensions == ["auto_adapter"]
+    assert (extension_dir / "knowledge").resolve() in resolved.knowledge_mounts
+    assert "auto_adapter.cli" in resolved.cli_modules
+    assert "auto_adapter.tools" in resolved.mcp_tools
+    assert "auto_adapter.server" in resolved.mcp_tools
+    assert resolved.mcp_server_modules == ["auto_adapter.server"]
+    assert merge_extension_hooks(config, resolved, "verification_recorded") == [
+        "cfg-verify-hook",
+        "ext-verify-hook",
+    ]
 
 
 def test_profile_merges_mcp_tools_through_inheritance() -> None:
@@ -269,3 +310,26 @@ def test_profile_mount_guard_uses_resolved_mount_directory_names(tmp_path: Path)
 
     assert result.mounted["knowledge"] == 0
     assert str(source.resolve()) in result.skipped_missing
+
+
+def test_work_lite_profile_never_auto_discovers_extensions(tmp_path: Path) -> None:
+    from afs.profiles import WORK_LITE_PROFILE_NAME, build_work_lite_profile
+
+    ext_root = tmp_path / "extensions"
+    extension_dir = ext_root / "ambient_adapter"
+    extension_dir.mkdir(parents=True)
+    (extension_dir / "extension.toml").write_text(
+        'name = "ambient_adapter"\ncli_modules = ["ambient_adapter.cli"]\n',
+        encoding="utf-8",
+    )
+    config = AFSConfig(
+        general=GeneralConfig(context_root=tmp_path / "context"),
+        extensions=ExtensionsConfig(extension_dirs=[ext_root], auto_discover=True),
+    )
+    config.profiles.profiles[WORK_LITE_PROFILE_NAME] = build_work_lite_profile()
+
+    assert resolve_active_profile(config).enabled_extensions == ["ambient_adapter"]
+    resolved = resolve_active_profile(config, profile_name=WORK_LITE_PROFILE_NAME)
+    assert resolved.name == WORK_LITE_PROFILE_NAME
+    assert resolved.enabled_extensions == []
+    assert "ambient_adapter.cli" not in resolved.cli_modules
