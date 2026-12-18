@@ -95,6 +95,7 @@ _BUILTIN_COMMANDS: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
     ("training", (), "afs.cli.training", "register_parsers", "Training utilities (optional; requires AFS_ENABLE_TRAINING or afs[training])."),
     ("verify", (), "afs.cli.verify", "register_parsers", "Build and run repo-aware verification plans."),
     ("watch", (), "afs.cli.watch", "register_parsers", "Watch context directories for changes and trigger index rebuilds."),
+    ("daemon", (), "afs.cli.daemon", "register_parsers", "Manage the local AFS control-plane daemon (afsd)."),
 )
 
 _COMMAND_TO_REGISTRAR: dict[str, tuple[str, str]] = {}
@@ -197,10 +198,20 @@ def _register_cli_module(
     ):
         _purge_import_cache(module_name, roots)
         module = importlib.import_module(module_name)
+    if roots:
+        from ..extensions import register_extension_import_roots
+
+        register_extension_import_roots(roots)
     register = getattr(module, "register_parsers", None)
     if not callable(register):
-        raise ValueError(f"CLI extension {module_name!r} must define register_parsers")
-    register(subparsers)
+        register = getattr(module, "register_cli", None)
+    if callable(register):
+        register(subparsers)
+    else:
+        logger.warning(
+            "Extension CLI module %r defines neither register_parsers nor register_cli",
+            module_name,
+        )
 
 
 @contextmanager

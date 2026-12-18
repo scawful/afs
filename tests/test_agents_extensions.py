@@ -86,3 +86,35 @@ def test_companion_repo_agent_module_uses_src_layout(
     monkeypatch.setenv("AFS_EXTENSION_REPO_ROOTS", str(workspace_root))
 
     assert get_agent("agent-google-agent") is not None
+
+
+def test_extension_agent_entrypoint_can_perform_lazy_imports(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    ext_root = tmp_path / "extensions" / "lazy_agent_ext"
+    pkg = ext_root / "src" / "lazy_agent_ext"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "worker_mod.py").write_text("EXIT_CODE = 0\n", encoding="utf-8")
+    (pkg / "agents.py").write_text(
+        "def _run(_args=None):\n"
+        "    import lazy_agent_ext.worker_mod as worker\n"
+        "    return worker.EXIT_CODE\n\n"
+        "def register_agents():\n"
+        "    return [{'name': 'lazy-agent', 'description': 'lazy import', 'entrypoint': _run}]\n",
+        encoding="utf-8",
+    )
+    (ext_root / "extension.toml").write_text(
+        'name = "lazy_agent_ext"\nagent_modules = ["lazy_agent_ext.agents"]\n',
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "afs.toml"
+    config_path.write_text("[extensions]\nauto_discover = false\n", encoding="utf-8")
+    monkeypatch.setenv("AFS_CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("AFS_EXTENSION_DIRS", str(tmp_path / "extensions"))
+    monkeypatch.setenv("AFS_ENABLED_EXTENSIONS", "lazy_agent_ext")
+
+    spec = get_agent("lazy-agent")
+    assert spec is not None
+    assert spec.entrypoint([]) == 0

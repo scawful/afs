@@ -6,6 +6,9 @@ import logging
 import os
 import re
 import stat
+import sys
+import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from difflib import get_close_matches
 from pathlib import Path
@@ -981,3 +984,46 @@ def load_extensions(
             logger.warning("Not loading extension %r: %s", name, error)
             continue
     return loaded
+
+
+_IMPORT_ROOTS_LOCK = threading.Lock()
+_REGISTERED_IMPORT_ROOTS: list[str] = []
+
+
+def register_extension_import_roots(roots: Iterable[Path]) -> list[str]:
+    """Keep discovered extension import roots on ``sys.path`` for lazy imports.
+
+    Appends each existing resolved directory to ``sys.path`` without duplicating
+    entries or shadowing stdlib/core packages at the front of ``sys.path``.
+    """
+    added: list[str] = []
+    with _IMPORT_ROOTS_LOCK:
+        for root in roots:
+            try:
+                resolved = root.expanduser().resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not resolved.is_dir():
+                continue
+            entry = str(resolved)
+            if entry not in sys.path:
+                sys.path.append(entry)
+                added.append(entry)
+            if entry not in _REGISTERED_IMPORT_ROOTS:
+                _REGISTERED_IMPORT_ROOTS.append(entry)
+    return added
+
+
+def registered_extension_import_roots() -> tuple[Path, ...]:
+    """Return extension import roots registered in this process."""
+    with _IMPORT_ROOTS_LOCK:
+        return tuple(Path(entry) for entry in _REGISTERED_IMPORT_ROOTS)
+
+
+def clear_extension_import_roots() -> None:
+    """Remove process-registered extension import roots from ``sys.path`` (test helper)."""
+    with _IMPORT_ROOTS_LOCK:
+        for entry in _REGISTERED_IMPORT_ROOTS:
+            while entry in sys.path:
+                sys.path.remove(entry)
+        _REGISTERED_IMPORT_ROOTS.clear()

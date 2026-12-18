@@ -13,7 +13,12 @@ from typing import Any
 
 from .approval_content import validate_approved_content
 from .atomic_io import atomic_write_text
-from .human_provenance import default_terminal_reader
+from .human_provenance import (
+    DEFAULT_CONFIRMATION_CHANNEL,
+    default_terminal_reader,
+    is_allowed_confirmation_channel,
+    resolve_confirmation_channel_reader,
+)
 from .work_assistant import EXTERNAL_WRITE_ACTIONS, WorkAssistantStore
 
 PAYLOAD_VERSION = 1
@@ -155,14 +160,17 @@ def confirm_human_approval(
     *,
     tty_path: str | None = None,
     reader: Callable[[str], str | None] | None = None,
+    confirmation_channel: str = DEFAULT_CONFIRMATION_CHANNEL,
 ) -> None:
     """Require interactive human confirmation for an external-write approval.
 
     A no-op for non-external actions. For external writes it prompts on the
-    controlling terminal and requires the operator to type the approval id. Raises
-    :class:`HumanApprovalRequiredError` when no terminal is available or the typed
-    value does not match — so approval cannot be granted from a non-interactive
-    (agent) context. ``reader`` is injectable for testing.
+    controlling terminal (or another broker-registered confirmation channel)
+    and requires the operator to type the approval id. Raises
+    :class:`HumanApprovalRequiredError` when the channel is unregistered or
+    unavailable, or the typed value does not match — so approval cannot be
+    granted from a non-interactive (agent) context. ``reader`` is injectable
+    for testing.
     """
     action = str(approval.get("action") or "").strip()
     if not approval_requires_human_ack(approval):
@@ -182,13 +190,29 @@ def confirm_human_approval(
             f"Type the approval id ({approval_id}) to confirm, anything else aborts: ",
         ]
     )
-    read = reader or _default_tty_reader(tty_path)
+    if reader is not None:
+        read = reader
+    elif confirmation_channel == DEFAULT_CONFIRMATION_CHANNEL:
+        read = _default_tty_reader(tty_path)
+    else:
+        try:
+            read = resolve_confirmation_channel_reader(confirmation_channel)
+        except (TypeError, ValueError) as exc:
+            raise HumanApprovalRequiredError(
+                f"external write requires a registered confirmation channel; {exc}"
+            ) from exc
     response = read(prompt)
     if response is None:
+        if confirmation_channel == DEFAULT_CONFIRMATION_CHANNEL:
+            raise HumanApprovalRequiredError(
+                "external write requires interactive human confirmation, but no terminal "
+                f"is available; refusing to approve {approval_id!r} in a non-interactive "
+                "context. Re-run `afs work approvals approve` from an interactive terminal."
+            )
         raise HumanApprovalRequiredError(
-            "external write requires interactive human confirmation, but no terminal "
-            f"is available; refusing to approve {approval_id!r} in a non-interactive "
-            "context. Re-run `afs work approvals approve` from an interactive terminal."
+            "external write requires interactive human confirmation, but confirmation "
+            f"channel {confirmation_channel!r} returned no response; refusing to approve "
+            f"{approval_id!r}."
         )
     if response.strip() != approval_id:
         raise HumanApprovalRequiredError(
@@ -224,6 +248,7 @@ def execute_approved_action(
     require_human_ack: bool = True,
     tty_path: str | None = None,
     confirm_reader: Callable[[str], str | None] | None = None,
+    confirmation_channel: str = DEFAULT_CONFIRMATION_CHANNEL,
 ) -> dict[str, Any]:
     """Execute one approved action by passing its JSON payload to a command.
 
@@ -273,6 +298,12 @@ def execute_approved_action(
             "human-confirmed; re-run `afs work approvals approve` from a "
             "controlling terminal"
         )
+    decision_via = str(approval.get("decision_via") or "").strip()
+    if decision_via and not is_allowed_confirmation_channel(decision_via):
+        raise HumanApprovalRequiredError(
+            f"approval {approval_id!r} was confirmed via unregistered channel {decision_via!r}; "
+            "register the confirmation channel or re-approve via controlling_terminal"
+        )
     validate_approved_content(
         approval, target_system=approval["target_system"], target_id=approval["target_id"],
         action=approval["action"], preview=approval["preview"],
@@ -281,7 +312,12 @@ def execute_approved_action(
         raise WorkApprovalExecutionError("executor command is required")
 
     if require_human_ack and approval_requires_human_ack(approval):
-        confirm_human_approval(approval, tty_path=tty_path, reader=confirm_reader)
+        confirm_human_approval(
+            approval,
+            tty_path=tty_path,
+            reader=confirm_reader,
+            confirmation_channel=confirmation_channel,
+        )
 
     resolved_command = [_resolve_executable(command[0]), *command[1:]]
     run_cwd = cwd.expanduser().resolve() if cwd else Path.cwd()

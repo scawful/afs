@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from .context_layout import LAYOUT_VERSION
 from .manager import AFSManager
@@ -21,6 +24,9 @@ MAX_PENDING_MESSAGES = 5
 MAX_PENDING_HANDOFFS = 3
 MAX_INBOX_LINES = 6
 MAX_BOARD_HOLDS = 6
+MAX_CONTRIBUTED_SECTIONS = 8
+MAX_CONTRIBUTED_SECTION_LINES = 8
+MAX_CONTRIBUTED_SECTION_CHARS = 1200
 INBOX_RECENT_HOURS = 72
 LINE_CHARS = 240
 NOTE_CHARS = 1200
@@ -32,6 +38,210 @@ NO_AGENT_HINT = (
 )
 _LOCK_PATH = re.compile(r"(/\S+?\.lock)\b")
 _NO_HOLDS = re.compile(r"^(none|no\b|-|all claims released)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class BriefContributorContext:
+    """Read-only startup context passed to registered brief contributors."""
+
+    context_path: Path
+    scope_id: str
+    layout_version: int
+    project_path: Path | None
+    agent_name: str
+    profile_name: str
+
+
+@dataclass(frozen=True)
+class BriefSection:
+    """One bounded external section appended to a compact session brief."""
+
+    name: str
+    title: str = ""
+    lines: tuple[str, ...] = ()
+    data: dict[str, Any] = field(default_factory=dict)
+    truncated: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": self.name,
+            "title": self.title or self.name,
+            "lines": list(self.lines),
+        }
+        if self.data:
+            payload["data"] = dict(self.data)
+        if self.truncated:
+            payload["truncated"] = True
+        return payload
+
+
+@runtime_checkable
+class BriefContributor(Protocol):
+    """Protocol for read-only extension startup brief contributors."""
+
+    name: str
+
+    def contribute(
+        self, context: BriefContributorContext
+    ) -> BriefSection | dict[str, Any] | None: ...
+
+
+BriefContributorCallable = Callable[
+    [BriefContributorContext],
+    BriefSection | dict[str, Any] | None,
+]
+
+
+@dataclass(frozen=True)
+class _RegisteredBriefContributor:
+    name: str
+    contributor: BriefContributor | BriefContributorCallable
+    priority: int = 100
+
+
+_BRIEF_CONTRIBUTOR_LOCK = threading.Lock()
+_BRIEF_CONTRIBUTORS: dict[str, _RegisteredBriefContributor] = {}
+
+
+def register_brief_contributor(
+    name: str,
+    contributor: BriefContributor | BriefContributorCallable,
+    *,
+    priority: int = 100,
+    replace: bool = True,
+) -> None:
+    """Register a read-only contributor for bounded startup brief sections."""
+    normalized = str(name).strip()
+    if not normalized:
+        raise ValueError("brief contributor name must be non-empty")
+    if not isinstance(contributor, BriefContributor) and not callable(contributor):
+        raise TypeError("brief contributor must implement BriefContributor or be callable")
+    with _BRIEF_CONTRIBUTOR_LOCK:
+        if not replace and normalized in _BRIEF_CONTRIBUTORS:
+            raise ValueError(f"brief contributor already registered: {normalized}")
+        _BRIEF_CONTRIBUTORS[normalized] = _RegisteredBriefContributor(
+            name=normalized,
+            contributor=contributor,
+            priority=priority,
+        )
+
+
+def unregister_brief_contributor(name: str) -> bool:
+    """Remove a registered brief contributor by name."""
+    normalized = str(name).strip()
+    with _BRIEF_CONTRIBUTOR_LOCK:
+        return _BRIEF_CONTRIBUTORS.pop(normalized, None) is not None
+
+
+def registered_brief_contributors() -> tuple[str, ...]:
+    """Return registered brief contributor names in dispatch order."""
+    with _BRIEF_CONTRIBUTOR_LOCK:
+        ordered = sorted(
+            _BRIEF_CONTRIBUTORS.values(),
+            key=lambda entry: (entry.priority, entry.name),
+        )
+    return tuple(entry.name for entry in ordered)
+
+
+def clear_brief_contributors() -> None:
+    """Remove all registered brief contributors (test helper)."""
+    with _BRIEF_CONTRIBUTOR_LOCK:
+        _BRIEF_CONTRIBUTORS.clear()
+
+
+def _normalize_brief_section(
+    name: str,
+    raw: BriefSection | dict[str, Any] | None,
+) -> BriefSection | None:
+    if raw is None:
+        return None
+    if isinstance(raw, BriefSection):
+        section_name = raw.name.strip() or name
+        title = _clip(raw.title or section_name, LINE_CHARS)
+        raw_lines = list(raw.lines)
+        data = dict(raw.data)
+        truncated = bool(raw.truncated)
+    elif isinstance(raw, dict):
+        section_name = str(raw.get("name") or name).strip() or name
+        title = _clip(str(raw.get("title") or section_name), LINE_CHARS)
+        raw_lines_val = raw.get("lines")
+        if isinstance(raw_lines_val, (list, tuple)):
+            raw_lines = [str(item) for item in raw_lines_val if str(item).strip()]
+        elif isinstance(raw.get("summary"), str) and raw["summary"].strip():
+            raw_lines = [raw["summary"]]
+        else:
+            raw_lines = []
+        raw_data = raw.get("data")
+        data = dict(raw_data) if isinstance(raw_data, dict) else {}
+        truncated = bool(raw.get("truncated", False))
+    else:
+        raise TypeError("brief contributor must return BriefSection, dict, or None")
+
+    if not raw_lines and not data:
+        return None
+
+    bounded_lines: list[str] = []
+    used_chars = 0
+    for idx, item in enumerate(raw_lines):
+        if idx >= MAX_CONTRIBUTED_SECTION_LINES:
+            truncated = True
+            break
+        clipped = _clip(item, LINE_CHARS)
+        if not clipped:
+            continue
+        if used_chars + len(clipped) > MAX_CONTRIBUTED_SECTION_CHARS:
+            remaining = MAX_CONTRIBUTED_SECTION_CHARS - used_chars
+            if remaining > 16:
+                bounded_lines.append(_clip(clipped, remaining))
+            truncated = True
+            break
+        bounded_lines.append(clipped)
+        used_chars += len(clipped)
+
+    return BriefSection(
+        name=section_name,
+        title=title,
+        lines=tuple(bounded_lines),
+        data=data,
+        truncated=truncated,
+    )
+
+
+def _collect_contributed_sections(
+    context: BriefContributorContext,
+    *,
+    contributors: Sequence[tuple[str, BriefContributor | BriefContributorCallable]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    if contributors is not None:
+        entries = [
+            _RegisteredBriefContributor(name=name, contributor=item, priority=idx)
+            for idx, (name, item) in enumerate(contributors)
+        ]
+    else:
+        with _BRIEF_CONTRIBUTOR_LOCK:
+            entries = sorted(
+                _BRIEF_CONTRIBUTORS.values(),
+                key=lambda entry: (entry.priority, entry.name),
+            )
+
+    sections: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for entry in entries:
+        if len(sections) >= MAX_CONTRIBUTED_SECTIONS:
+            break
+        try:
+            if isinstance(entry.contributor, BriefContributor):
+                raw = entry.contributor.contribute(context)
+            else:
+                raw = entry.contributor(context)
+            normalized = _normalize_brief_section(entry.name, raw)
+        except Exception as exc:  # noqa: BLE001 - external contributor boundary; fail open
+            logger.warning("session brief contributor %r failed: %s", entry.name, exc)
+            errors.append(f"{entry.name}: {exc}")
+            continue
+        if normalized is not None:
+            sections.append(normalized.to_dict())
+    return sections, errors
 
 
 def _clip(text: str, width: int = LINE_CHARS) -> str:
@@ -185,6 +395,7 @@ def build_session_brief(
     *,
     project_path: Path | None = None,
     agent_name: str = "",
+    contributors: Sequence[tuple[str, BriefContributor | BriefContributorCallable]] | None = None,
 ) -> dict[str, Any]:
     """Read named notes and what is waiting for *agent_name*; never walk skill trees."""
     from .session_bootstrap import _safe_scoped_candidate
@@ -230,13 +441,25 @@ def build_session_brief(
         elif key != "claims" or value["total"]:
             pending[key] = value
     profile = resolve_active_profile(manager.config)
+    contributor_context = BriefContributorContext(
+        context_path=context_path,
+        scope_id=scope.scope_id,
+        layout_version=scope.layout_version,
+        project_path=project_path.expanduser().resolve() if project_path is not None else None,
+        agent_name=agent,
+        profile_name=profile.name,
+    )
+    contributed_sections, contributor_errors = _collect_contributed_sections(
+        contributor_context,
+        contributors=contributors,
+    )
     next_commands = [
         "afs context query --help",
         "afs session bootstrap --json --no-write-artifacts",
     ]
     if agent:
         next_commands.insert(0, f"afs messages list --to {agent}")
-    return {
+    result: dict[str, Any] = {
         "compact": True,
         "context_path": str(context_path),
         "scope_id": scope.scope_id,
@@ -258,6 +481,11 @@ def build_session_brief(
             "diagnostics."
         ),
     }
+    if contributed_sections:
+        result["contributed_sections"] = contributed_sections
+    if contributor_errors:
+        result["contributor_errors"] = contributor_errors
+    return result
 
 
 def render_session_brief(summary: dict[str, Any]) -> str:
@@ -286,6 +514,12 @@ def render_session_brief(summary: dict[str, Any]) -> str:
     if board.get("holds"):
         lines.extend(["", f"Board holds ({board['path']}):"])
         lines.extend(f"- {h['owner']} {h['stamp']}: {h['holds']}" for h in board["holds"])
+    for section in summary.get("contributed_sections") or []:
+        title = section.get("title") or section.get("name") or "Extension"
+        section_lines = section.get("lines") or []
+        if section_lines:
+            lines.extend(["", f"{title}:"])
+            lines.extend(f"- {line}" for line in section_lines)
     for note in summary["notes"]:
         lines.extend(["", note["path"], note["text"]])
     if pending.get("hint"):

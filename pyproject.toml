@@ -159,7 +159,6 @@ ignore = ["E501", "B008", "C901"]
 "src/afs/generators/cot/generator.py" = ["BLE001"]
 "src/afs/generators/data_cleaner.py" = ["BLE001"]
 "src/afs/generators/model_generator.py" = ["BLE001"]
-"src/afs/grounding_hooks.py" = ["BLE001"]
 "src/afs/gws.py" = ["BLE001", "S110"]
 "src/afs/health/afs_status.py" = ["BLE001"]
 "src/afs/health/cli.py" = ["BLE001"]
@@ -260,7 +259,6 @@ module = [
     "afs.generators",
     "afs.generators.cot.rate_limiter",
     "afs.generators.model_generator",
-    "afs.grounding_hooks",
     "afs.gws",
     "afs.handoff",
     "afs.health.afs_status",
