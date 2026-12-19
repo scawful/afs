@@ -39,10 +39,10 @@ from .session_workflows import build_session_execution_profile
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONTEXT_PACK_TOKENS = {
-    "generic": 8000,
-    "gemini": 16000,
-    "claude": 12000,
-    "codex": 12000,
+    "generic": 24000,
+    "gemini": 48000,
+    "claude": 32000,
+    "codex": 32000,
 }
 PACK_MODE_CHOICES = (
     "focused",
@@ -56,7 +56,7 @@ DEFAULT_SEARCH_MOUNTS = (
     MountType.ITEMS,
 )
 CONTEXT_PACK_CACHE_VERSION = 8
-EMBEDDING_HIT_PREVIEW_CHARS = 360
+EMBEDDING_HIT_PREVIEW_CHARS = 800
 SESSION_PACK_CACHE_MAX_ENTRIES = 512
 SESSION_PACK_CACHE_MAX_BYTES = 8 * 1024 * 1024
 SESSION_PACK_CACHE_OWNER = "afs.session-pack-cache"
