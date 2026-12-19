@@ -54,7 +54,7 @@ afs eval compare <baseline_run_id> <candidate_run_id> --fail-on-regression
 Use underscore names such as `coord_status` and `claims_claim` for CLI
 events and canonical dotted names such as `messages.read` for MCP events.
 
-## Agentic Evals Architecture (`src/afs/evals.py`)
+## Agentic Evals Architecture (`afs/evals.py`)
 
 `afs eval` evaluates four complementary surfaces using JSONL or JSON suites:
 

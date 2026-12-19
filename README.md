@@ -176,7 +176,7 @@ servers.
 ## Architecture
 
 ```
-src/afs/
+afs/
 ├── cli/              # 30+ CLI command groups
 ├── agents/           # optional background agents + supervisor
 ├── execution/        # typed policy checks + bounded process backend

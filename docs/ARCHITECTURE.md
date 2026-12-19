@@ -17,11 +17,11 @@ inspectable, and mountable working memory.
 
 Primary modules:
 
-- `src/afs/manager.py`
-- `src/afs/models.py`
-- `src/afs/mapping.py`
-- `src/afs/context_paths.py`
-- `src/afs/context_fs.py`
+- `afs/manager.py`
+- `afs/models.py`
+- `afs/mapping.py`
+- `afs/context_paths.py`
+- `afs/context_fs.py`
 
 ### 2. Config Layer
 
@@ -32,10 +32,10 @@ Primary modules:
 
 Primary modules:
 
-- `src/afs/config.py`
-- `src/afs/schema.py`
-- `src/afs/profiles.py`
-- `src/afs/extensions.py`
+- `afs/config.py`
+- `afs/schema.py`
+- `afs/profiles.py`
+- `afs/extensions.py`
 
 ### 3. Policy and Grounding Layer
 
@@ -45,8 +45,8 @@ Primary modules:
 
 Primary modules:
 
-- `src/afs/policy.py`
-- `src/afs/grounding_hooks.py`
+- `afs/policy.py`
+- `afs/grounding_hooks.py`
 
 ### 4. Interface Layer
 
@@ -57,8 +57,8 @@ Primary modules:
 
 Primary modules:
 
-- `src/afs/cli/`
-- `src/afs/mcp_server.py`
+- `afs/cli/`
+- `afs/mcp_server.py`
 
 ### 5. Policy-Checked Execution Layer
 
@@ -74,9 +74,9 @@ Primary modules:
 
 Primary modules:
 
-- `src/afs/execution/`
-- `src/afs/protocols/execution/`
-- `src/afs/cli/execution.py`
+- `afs/execution/`
+- `afs/protocols/execution/`
+- `afs/cli/execution.py`
 
 See `docs/EXECUTION_BROKER.md`.
 
@@ -91,9 +91,9 @@ See `docs/EXECUTION_BROKER.md`.
 
 Primary modules:
 
-- `src/afs/protocols/optimization/`
-- `src/afs/optimization/`
-- `src/afs/cli/optimize.py`
+- `afs/protocols/optimization/`
+- `afs/optimization/`
+- `afs/cli/optimize.py`
 
 See `docs/OPTIMIZATION_PROTOCOL.md`.
 

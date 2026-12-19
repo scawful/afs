@@ -1,5 +1,5 @@
 [run]
-source = src/afs
+source = afs
 branch = True
 parallel = True
 omit =
@@ -50,5 +50,5 @@ output = coverage.xml
 
 [paths]
 source =
-    src/
+    afs/
     */site-packages/

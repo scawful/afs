@@ -15,7 +15,7 @@ def default_manifest_path() -> Path:
     override = os.getenv("AFS_AGENT_MANIFEST", "").strip()
     if override:
         return Path(override).expanduser()
-    return Path(__file__).resolve().parents[2] / "configs" / "agent_manifest.toml"
+    return Path(__file__).resolve().parents[1] / "configs" / "agent_manifest.toml"
 
 
 @dataclass(frozen=True)

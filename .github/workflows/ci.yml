@@ -43,7 +43,7 @@ jobs:
         pip install pytest pytest-cov pytest-xdist pytest-timeout 'ruff==0.15.*' 'mypy==1.11.*'
 
     - name: Lint with ruff
-      run: ruff check src/ tests/
+      run: ruff check afs/ tests/
 
     - name: Type check (whole package, ratcheted baseline)
       run: make type-check
@@ -52,7 +52,7 @@ jobs:
       run: |
         pytest tests/ -v \
           -m "not slow and not integration and not requires_gpu" \
-          --cov=src/afs \
+          --cov=afs \
           --cov-report=xml \
           --cov-report=term \
           --timeout=30 \

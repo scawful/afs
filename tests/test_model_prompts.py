@@ -117,11 +117,11 @@ def test_build_model_system_prompt_includes_session_state_summary() -> None:
             "available": True,
             "repo_root": "/tmp/afs",
             "profile": "repo",
-            "changed_paths": ["src/afs/mcp_server.py", "tests/test_model_prompts.py"],
+            "changed_paths": ["afs/mcp_server.py", "tests/test_model_prompts.py"],
             "selected_checks": [
                 {
                     "name": "python",
-                    "commands": ["ruff check src/afs tests", "pytest -q tests/test_model_prompts.py"],
+                    "commands": ["ruff check afs tests", "pytest -q tests/test_model_prompts.py"],
                 }
             ],
         },
@@ -130,7 +130,7 @@ def test_build_model_system_prompt_includes_session_state_summary() -> None:
             "review_focus": ["order findings by severity"],
             "design_constraints": ["preserve compatibility"],
             "planning_principles": ["keep plans reversible"],
-            "matched_risks": [{"name": "public-api", "paths": ["src/afs/mcp_server.py"]}],
+            "matched_risks": [{"name": "public-api", "paths": ["afs/mcp_server.py"]}],
             "anti_pattern_hits": [],
         },
         structured_guidance={
@@ -165,10 +165,10 @@ def test_build_model_system_prompt_includes_session_state_summary() -> None:
         "- python: legacy shell (deprecated; blocked; explicit opt-in required): "
         "<redacted legacy shell command>"
     ) in prompt
-    assert "ruff check src/afs tests" not in prompt
+    assert "ruff check afs tests" not in prompt
     assert "## Repo Policy" in prompt
     assert "- order findings by severity" in prompt
-    assert "- public-api: src/afs/mcp_server.py" in prompt
+    assert "- public-api: afs/mcp_server.py" in prompt
     assert "## Structured Workflow" in prompt
     assert "Recommended schema: edit-intent" in prompt
     assert "## Session Context" in prompt

@@ -68,6 +68,6 @@ Body: command tables first, prose last.
 
 Runtime roots merge profile `skill_roots`, optional `<AFS_ROOT>/skills`, and
 the packaged core root. Core source lives at
-`src/afs/bundled_skills/<name>/SKILL.md`; wheels use the equivalent
+`afs/bundled_skills/<name>/SKILL.md`; wheels use the equivalent
 `afs/bundled_skills/` path. Explicit `--root` replaces defaults. Triggerless
 skills do not auto-match; mid-session agents use `skill.match` / `skill.read`.

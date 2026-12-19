@@ -44,25 +44,25 @@ test-integration: ## Run integration tests
 	$(PYTEST) tests/ -v -m "integration and not requires_gpu"
 
 test-cov: ## Run tests with coverage report
-	$(PYTEST) tests/ -v --cov=src/afs --cov-report=term --cov-report=html --cov-report=xml
+	$(PYTEST) tests/ -v --cov=afs --cov-report=term --cov-report=html --cov-report=xml
 
 test-parallel: ## Run tests in parallel
 	$(PYTEST) tests/ -v -n auto -m "not slow and not integration"
 
 lint: ## Run CI lint surface
-	$(RUFF) check src/ tests/
+	$(RUFF) check afs/ tests/
 
 lint-all: ## Run broader lint across public Python surfaces
-	$(RUFF) check src/ tests/ examples/ scripts/*.py tools/*.py
+	$(RUFF) check afs/ tests/ examples/ scripts/*.py tools/*.py
 
 lint-fix: ## Run ruff linter with auto-fix on CI surface
-	$(RUFF) check --fix src/ tests/
+	$(RUFF) check --fix afs/ tests/
 
 format: ## Format code with ruff format
-	$(RUFF) format src/ tests/ examples/
+	$(RUFF) format afs/ tests/ examples/
 
 format-check: ## Check code formatting without changes
-	$(RUFF) format --check src/ tests/ examples/
+	$(RUFF) format --check afs/ tests/ examples/
 
 type-check: ## Run mypy on the whole afs package (ratcheted baseline; new modules fully checked)
 	$(MYPY) -p afs

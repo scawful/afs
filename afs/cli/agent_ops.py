@@ -62,7 +62,7 @@ def _add_context_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _default_afs_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    return Path(__file__).resolve().parents[2]
 
 
 def _read_text_arg(value: str | None, file_value: str | None) -> str:

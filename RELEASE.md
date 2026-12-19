@@ -28,7 +28,7 @@ make release-check
 
 Confirm:
 
-- `pyproject.toml` version matches `src/afs/version.py`
+- `pyproject.toml` version matches `afs/version.py`
 - `CHANGELOG.md` has the release entry
 - README and setup docs mention the current release shape
 - stale domain/private examples are not presented as core functionality

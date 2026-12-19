@@ -1,6 +1,6 @@
 {
   "source": [
-    "src/afs"
+    "afs"
   ],
   "references": [
     "docs/AGENT_CONTRACTS.md",

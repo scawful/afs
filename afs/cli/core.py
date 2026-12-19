@@ -2118,7 +2118,7 @@ def studio_alias_command(args: argparse.Namespace) -> int:
         print(str(exc))
         return 1
     afs_root = (
-        Path(os.getenv("AFS_ROOT") or Path(__file__).resolve().parents[3]).expanduser().resolve()
+        Path(os.getenv("AFS_ROOT") or Path(__file__).resolve().parents[2]).expanduser().resolve()
     )
     print(f'export AFS_ROOT="{afs_root}"')
     if studio_root.resolve() != (afs_root / "apps" / "studio").resolve():

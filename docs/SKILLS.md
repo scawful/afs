@@ -5,7 +5,7 @@ task and injects into agent sessions. Each skill is one directory containing a
 `SKILL.md` with optional frontmatter metadata.
 
 ```text
-src/afs/bundled_skills/
+afs/bundled_skills/
   health-repair/
     SKILL.md
 ```
@@ -40,7 +40,7 @@ Skill roots are resolved in this order:
 
 1. Explicit overrides (CLI/API callers), which replace everything else.
 2. Profile `skill_roots` from the active profile (see `docs/PROFILES.md`),
-   merged with the bundled core skills in `src/afs/bundled_skills/`
+   merged with the bundled core skills in `afs/bundled_skills/`
    (shipped inside the wheel).
 
 Every `SKILL.md` found under those roots is a candidate, bounded to 256 KiB
@@ -170,7 +170,7 @@ agents:
 
 ## Authoring Checklist
 
-1. Create `src/afs/bundled_skills/<name>/SKILL.md` for core skills, or
+1. Create `afs/bundled_skills/<name>/SKILL.md` for core skills, or
    `<extension>/skills/<name>/SKILL.md` for extension skills.
 2. Add frontmatter with `name` and specific, multi-word `triggers`.
 3. Front-load the command table or core rules; keep the body under 2,000

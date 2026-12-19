@@ -28,7 +28,7 @@ repos:
       - id: mypy
         additional_dependencies: [types-requests]
         args: [--ignore-missing-imports]
-        files: ^src/afs/
+        files: ^afs/
 
   - repo: local
     hooks:
@@ -37,7 +37,7 @@ repos:
         entry: python scripts/check_release.py
         language: system
         pass_filenames: false
-        files: ^(pyproject\.toml|src/afs/version\.py|CHANGELOG\.md|CITATION\.cff)$
+        files: ^(pyproject\.toml|afs/version\.py|CHANGELOG\.md|CITATION\.cff)$
 
 ci:
   autofix_commit_msg: |

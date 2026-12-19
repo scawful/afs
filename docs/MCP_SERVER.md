@@ -101,7 +101,7 @@ been the most reliable path in practice.
       "env": {
         "AFS_ROOT": "$AFS_ROOT",
         "AFS_VENV": "$AFS_ROOT/.venv",
-        "PYTHONPATH": "$AFS_ROOT/src",
+        "PYTHONPATH": "$AFS_ROOT",
         "AFS_MCP_TOOL_NAME_STYLE": "claude"
       }
     }
@@ -160,7 +160,7 @@ Recommended fixes:
 2. Preserve the repo env:
    `AFS_ROOT=$AFS_ROOT`
    `AFS_VENV=$AFS_ROOT/.venv`
-   `PYTHONPATH=$AFS_ROOT/src`
+   `PYTHONPATH=$AFS_ROOT`
 3. Restart Claude Desktop fully with `Cmd+Q`, not just by closing the window.
 4. Re-check `~/Library/Logs/Claude/mcp-server-afs.log`.
 

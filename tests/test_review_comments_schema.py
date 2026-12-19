@@ -38,7 +38,7 @@ def test_review_comments_schema_validates_line_anchored_payload(
             {
                 "id": "c-1",
                 "anchor": {
-                    "file": "src/afs/cli/core.py",
+                    "file": "afs/cli/core.py",
                     "line": 142,
                     "end_line": 146,
                     "side": "new",

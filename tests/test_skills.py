@@ -642,5 +642,5 @@ def test_build_skill_matches_resolves_same_root_name_collisions_by_path(
 
 
 def test_bundled_skill_root_resolves_from_source_checkout() -> None:
-    expected = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    expected = Path(__file__).parent.parent / "afs" / "bundled_skills"
     assert expected in bundled_skill_roots()

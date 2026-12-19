@@ -27,7 +27,7 @@ def main() -> None:
                 start = monotonic()
                 result = search_scoped(
                     ScopedSearchRequest(
-                        project_path=root / "src",
+                        project_path=root / "afs",
                         context_root=Path(folder),
                         query=case["query"],
                         limit=5,

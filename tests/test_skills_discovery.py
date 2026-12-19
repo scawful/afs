@@ -86,7 +86,7 @@ def test_score_skill_relevance_trigger_match() -> None:
 
 def test_discover_bundled_skills() -> None:
     """Verify that packaged AFS skills are discoverable."""
-    skills_dir = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    skills_dir = Path(__file__).parent.parent / "afs" / "bundled_skills"
     skills = discover_skills([skills_dir])
     names = {s.name for s in skills}
     assert names == {
@@ -129,7 +129,7 @@ def test_bundled_skills_are_matchable_and_have_bodies() -> None:
     """Every packaged skill has auto-match metadata and injectable instructions."""
     from afs.skills import read_skill_body
 
-    skills_dir = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    skills_dir = Path(__file__).parent.parent / "afs" / "bundled_skills"
     for skill in discover_skills([skills_dir]):
         assert skill.triggers, f"bundled skill {skill.name!r} has no triggers"
         body, _truncated = read_skill_body(skill.path)
@@ -140,7 +140,7 @@ def test_afs_feature_skills_rank_first_for_domain_prompts() -> None:
     """Distinct feature prompts rank their dedicated skill ahead of neighbors."""
     from afs.skills import build_skill_matches
 
-    skills_dir = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    skills_dir = Path(__file__).parent.parent / "afs" / "bundled_skills"
     expectations = {
         "create a session handoff before ending": "session-workflows",
         "track this durable mission across sessions": "mission-tracking",
@@ -168,7 +168,7 @@ def test_afs_feature_skills_rank_first_for_domain_prompts() -> None:
 
 def test_afs_cli_map_ignores_generic_afs_and_cli_mentions() -> None:
     """The catch-all map must not steal prompts from feature or code skills."""
-    skills_dir = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    skills_dir = Path(__file__).parent.parent / "afs" / "bundled_skills"
     skills = {skill.name: skill for skill in discover_skills([skills_dir])}
     cli_map = skills["afs-cli-map"]
 
@@ -184,7 +184,7 @@ def test_feature_skills_ignore_unrelated_engineering_terms() -> None:
     """Generic substrings must not consume the three instruction-body slots."""
     from afs.skills import build_skill_matches
 
-    skills_dir = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    skills_dir = Path(__file__).parent.parent / "afs" / "bundled_skills"
     for prompt, forbidden in (
         (
             "prevent a regression in the Python package builder",
@@ -213,14 +213,14 @@ def test_bundled_skill_budgets_and_human_gates_are_explicit() -> None:
     """Operational skill text must preserve current limits and user gates."""
     from afs.skills import read_skill_body
 
-    skills_dir = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    skills_dir = Path(__file__).parent.parent / "afs" / "bundled_skills"
     skills = {skill.name: skill for skill in discover_skills([skills_dir])}
 
     authoring_body, _truncated = read_skill_body(skills["skill-authoring"].path)
     assert "at most 3" in authoring_body.lower()
     assert "2,000 characters" in authoring_body
     assert "6,000-character" in authoring_body
-    assert "src/afs/bundled_skills/<name>/SKILL.md" in authoring_body
+    assert "afs/bundled_skills/<name>/SKILL.md" in authoring_body
 
     for name in ("agent-ops", "health-repair"):
         enforcement = " ".join(skills[name].enforcement).lower()
@@ -245,7 +245,7 @@ def test_bundled_skill_budgets_and_human_gates_are_explicit() -> None:
 
 
 def test_quality_skills_match_engineering_prompts() -> None:
-    skills_dir = Path(__file__).parent.parent / "src" / "afs" / "bundled_skills"
+    skills_dir = Path(__file__).parent.parent / "afs" / "bundled_skills"
 
     skills = {skill.name: skill for skill in discover_skills([skills_dir])}
     prompt = (

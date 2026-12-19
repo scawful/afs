@@ -27,6 +27,6 @@ else
 fi
 
 export AFS_ROOT
-export PYTHONPATH="${AFS_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="${AFS_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 exec "$PYTHON_BIN" -m afs "$@"

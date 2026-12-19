@@ -22,7 +22,7 @@
         <key>AFS_ROOT</key>
         <string>__AFS_ROOT__</string>
         <key>PYTHONPATH</key>
-        <string>__AFS_ROOT__/src</string>
+        <string>__AFS_ROOT__</string>
     </dict>
 
     <!-- Run every 15 minutes -->

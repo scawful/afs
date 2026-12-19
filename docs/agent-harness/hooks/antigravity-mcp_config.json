@@ -6,7 +6,7 @@
       "env": {
         "AFS_ROOT": "<AFS_ROOT>",
         "AFS_VENV": "<AFS_ROOT>/.venv",
-        "PYTHONPATH": "<AFS_ROOT>/src",
+        "PYTHONPATH": "<AFS_ROOT>",
         "AFS_PROMPT_SCAFFOLDING": "minimal",
         "AFS_NATIVE_SKILLS": "1",
         "AFS_MCP_TOOL_CATALOG": "slim",

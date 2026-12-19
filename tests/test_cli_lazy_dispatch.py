@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
+SRC = ROOT
 
 
 def test_import_afs_is_lazy_and_exports_match_all() -> None:

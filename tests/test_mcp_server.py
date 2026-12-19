@@ -927,7 +927,7 @@ def test_work_mcp_tools_capture_style_and_request_approval(tmp_path: Path) -> No
                     "target_id": "PR-1",
                     "action": "post_pr_comment",
                     "summary": "Post drafted PR response",
-                    "preview": {"body": "Thanks, fixed in src/afs/work_assistant.py."},
+                    "preview": {"body": "Thanks, fixed in afs/work_assistant.py."},
                 },
             },
         },

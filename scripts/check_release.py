@@ -22,12 +22,12 @@ def _project_version() -> str:
 
 def check_metadata() -> int:
     version = _project_version()
-    version_py = pathlib.Path("src/afs/version.py").read_text()
+    version_py = pathlib.Path("afs/version.py").read_text()
     changelog = pathlib.Path("CHANGELOG.md").read_text()
     citation = pathlib.Path("CITATION.cff").read_text()
     errors: list[str] = []
     if f'__version__ = "{version}"' not in version_py:
-        errors.append("src/afs/version.py does not match pyproject.toml")
+        errors.append("afs/version.py does not match pyproject.toml")
     if f"## [{version}]" not in changelog:
         errors.append("CHANGELOG.md missing release entry")
     if f"version: {version}" not in citation:

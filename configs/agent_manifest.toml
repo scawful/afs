@@ -67,12 +67,12 @@ manifest_exports = []
 
 [[skills]]
 name = "agentic-context"
-canonical_path = "../src/afs/bundled_skills/agentic-context"
+canonical_path = "../afs/bundled_skills/agentic-context"
 targets = ["codex", "claude", "gemini", "hcode", "antigravity"]
 
 [[skills]]
 name = "afs"
-canonical_path = "../src/afs/bundled_skills/afs"
+canonical_path = "../afs/bundled_skills/afs"
 targets = ["gemini", "antigravity"]
 
 [[slash_command_packs]]

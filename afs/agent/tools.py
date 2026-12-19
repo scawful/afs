@@ -51,7 +51,7 @@ def _resolve_query_tool_path() -> Path:
         if candidate.exists():
             return candidate
     # Last-resort: return the conventional layout under AFS_ROOT-style.
-    return Path(__file__).resolve().parents[3] / "tools" / "query_file.py"
+    return Path(__file__).resolve().parents[2] / "tools" / "query_file.py"
 
 
 DEFAULT_QUERY_TOOL_PATH = _resolve_query_tool_path()

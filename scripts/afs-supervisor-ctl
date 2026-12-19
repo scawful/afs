@@ -51,7 +51,7 @@ cmd_install() {
     plutil -replace ProgramArguments.0 -string "$python_bin" "$TARGET_PLIST"
     plutil -replace EnvironmentVariables.PATH -string "${PATH:-/usr/local/bin:/usr/bin:/bin}" "$TARGET_PLIST"
     plutil -replace EnvironmentVariables.AFS_ROOT -string "$AFS_ROOT" "$TARGET_PLIST"
-    plutil -replace EnvironmentVariables.PYTHONPATH -string "${AFS_ROOT}/src" "$TARGET_PLIST"
+    plutil -replace EnvironmentVariables.PYTHONPATH -string "${AFS_ROOT}" "$TARGET_PLIST"
     plutil -replace StandardOutPath -string "${LOG_DIR}/supervisor.stdout.log" "$TARGET_PLIST"
     plutil -replace StandardErrorPath -string "${LOG_DIR}/supervisor.stderr.log" "$TARGET_PLIST"
     echo "Installed plist to $TARGET_PLIST"
@@ -147,10 +147,10 @@ for provider, info in d.items():
     fi
     local list_ok=0
     if [ -n "${AFS_APPROVAL_FILE:-}" ]; then
-        PYTHONPATH="${AFS_ROOT}/src" "$python_bin" -m afs approvals \
+        PYTHONPATH="${AFS_ROOT}" "$python_bin" -m afs approvals \
             --approvals-file "$AFS_APPROVAL_FILE" list 2>&1 | sed 's/^/  /' || list_ok=$?
     else
-        PYTHONPATH="${AFS_ROOT}/src" "$python_bin" -m afs approvals list 2>&1 \
+        PYTHONPATH="${AFS_ROOT}" "$python_bin" -m afs approvals list 2>&1 \
             | sed 's/^/  /' || list_ok=$?
     fi
     if [ "$list_ok" -ne 0 ]; then

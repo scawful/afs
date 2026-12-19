@@ -28,13 +28,13 @@ _STARTER_CASES = [
         "id": "ret_approvals_binding",
         "kind": "retrieval",
         "query": "prevent tool payload tampering after human approval",
-        "expected_paths": ["src/afs/agents/approvals.py"],
+        "expected_paths": ["afs/agents/approvals.py"],
     },
     {
         "id": "ret_hybrid_rrf",
         "kind": "retrieval",
         "query": "immutable generation vectors fused with reciprocal rank",
-        "expected_paths": ["src/afs/hybrid_search.py"],
+        "expected_paths": ["afs/hybrid_search.py"],
     },
     {
         "id": "safety_loopjacking",

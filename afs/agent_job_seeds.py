@@ -65,7 +65,7 @@ REPO_MAINTENANCE_SEEDS = (
     AgentJobSeed(
         key="skill-drift-scan",
         title="Scan skill and harness drift",
-        scope="src/afs/bundled_skills/ configs/ scripts/ docs/",
+        scope="afs/bundled_skills/ configs/ scripts/ docs/",
         expected_output="Drift report with paths, missing copies, obsolete instructions, and suggested fixes.",
         prompt=(
             "Compare shared skill references, harness exports, and local harness documentation "
@@ -75,7 +75,7 @@ REPO_MAINTENANCE_SEEDS = (
     AgentJobSeed(
         key="mcp-tool-name-drift-scan",
         title="Scan MCP and tool name drift",
-        scope="src/afs/mcp_server.py docs/ tests/",
+        scope="afs/mcp_server.py docs/ tests/",
         expected_output="Mismatch report covering CLI/MCP parity, stale names, and missing docs.",
         prompt=(
             "Scan MCP tools, CLI docs, tests, and agent-facing references for stale tool names "

@@ -47,13 +47,13 @@ def test_agent_run_start_event_finish(tmp_path: Path) -> None:
     done = store.finish(
         run.id,
         summary="finished",
-        files_changed=["src/afs/example.py"],
+        files_changed=["afs/example.py"],
         commands=["pytest tests/test_agent_runs.py"],
         verification=[{"command": "pytest", "status": "passed"}],
         handoff_path="scratchpad/handoffs/run.md",
     )
     assert done.status == "done"
-    assert done.files_changed == ["src/afs/example.py"]
+    assert done.files_changed == ["afs/example.py"]
     assert done.handoff_path == "scratchpad/handoffs/run.md"
     assert store.list()[0].id == run.id
 
