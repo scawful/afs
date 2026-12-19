@@ -35,7 +35,7 @@ make package-check
 
 ## Versioning
 
-AFS follows SemVer-style pre-1.0 releases. Keep `pyproject.toml`, `src/afs/version.py`, `CHANGELOG.md`, and release notes aligned. See `../RELEASE.md`.
+AFS follows SemVer-style pre-1.0 releases. Keep `pyproject.toml`, `afs/version.py`, `CHANGELOG.md`, and release notes aligned. See `../RELEASE.md`.
 
 ## Branching Workflow
 
@@ -68,11 +68,11 @@ Also require `Branch Policy / Enforce staged branch flow` to block invalid PR ba
 
 ## Areas
 
-- Context manager and filesystem helpers: `src/afs/manager.py`, `src/afs/context_fs.py`
-- Config/profile/extension system: `src/afs/config.py`, `src/afs/schema.py`, `src/afs/profiles.py`, `src/afs/extensions.py`
-- CLI surface: `src/afs/cli/`
-- MCP server: `src/afs/mcp_server.py`
-- Health diagnostics: `src/afs/health/`
+- Context manager and filesystem helpers: `afs/manager.py`, `afs/context_fs.py`
+- Config/profile/extension system: `afs/config.py`, `afs/schema.py`, `afs/profiles.py`, `afs/extensions.py`
+- CLI surface: `afs/cli/`
+- MCP server: `afs/mcp_server.py`
+- Health diagnostics: `afs/health/`
 
 ## Documentation Updates
 

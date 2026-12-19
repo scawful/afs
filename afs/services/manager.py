@@ -868,8 +868,8 @@ class ServiceManager:
                 candidate = Path(afs_root_env)
                 if candidate.exists():
                     repo_root = candidate
-        if repo_root and (repo_root / "src").exists():
-            repo_src = str(repo_root / "src")
+        if repo_root and (repo_root / "afs").is_dir():
+            repo_src = str(repo_root)
             existing = os.environ.get("PYTHONPATH")
             env["PYTHONPATH"] = f"{repo_src}{os.pathsep}{existing}" if existing else repo_src
         config_path = self.config_path or (

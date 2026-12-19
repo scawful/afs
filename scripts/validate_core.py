@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-CORE_SRC = Path(__file__).resolve().parent.parent / "src"
+CORE_SRC = Path(__file__).resolve().parent.parent
 EXT_SRC = Path(os.environ.get("AFS_EXT_SRC", "")) if os.environ.get("AFS_EXT_SRC") else None
 
 # Modules that MUST import cleanly in core-only mode
@@ -231,7 +231,7 @@ def check_pyproject_toml() -> list[str]:
 
 
 def check_syntax_all_py() -> list[str]:
-    """Check all .py files in src/afs/ for syntax errors."""
+    """Check all .py files in afs/ for syntax errors."""
     errors = []
     import ast
 

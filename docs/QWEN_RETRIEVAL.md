@@ -54,14 +54,14 @@ Each directory needs `config.json`, `tokenizer.json` and `model.safetensors` fro
 From the AFS source checkout with the MLX environment, run the converter once. It reads the original pair, applies MLX affine 8-bit quantization with groups of 64, and writes a separate pair to `~/models/qwen-retrieval-int8`. It refuses to overwrite an existing output directory. The converter checks all 197 matrices per model including token embeddings, reloads the files, and writes SHA-256 digests to `manifest.json`. Allow about 1.27 GB for the pair on disk.
 
 ```sh
-PYTHONPATH=src .venv/bin/python scripts/convert_local_qwen.py
+PYTHONPATH=. .venv/bin/python scripts/convert_local_qwen.py
 ```
 
 From the runtime checkout use one of the following commands to choose the precision for subsequent AFS and Relay shortlist searches.
 
 ```sh
-PYTHONPATH=src .venv/bin/python -m afs.qwen_worker precision int8
-PYTHONPATH=src .venv/bin/python -m afs.qwen_worker precision float16
+PYTHONPATH=. .venv/bin/python -m afs.qwen_worker precision int8
+PYTHONPATH=. .venv/bin/python -m afs.qwen_worker precision float16
 ```
 
 Without a saved preference the worker selects int8 when both converted model directories have all three files and matching MLX quantization settings. Otherwise it uses the original pair. It never combines a converted model with an original model during automatic selection. The preference lives under the private worker directory and takes effect on the next shortlist request. A changed model root rotates the worker. `AFS_QWEN_ROOT` overrides the preference for that client. Keep it pointed at original weights for full semantic indexing. Changing the worker preference leaves full-vector indexes and one-shot inference on their original weights. Use worker status after a search to verify the loaded precision.
@@ -105,8 +105,8 @@ Worker status includes `ollama_resident` (null if unknown), the effective `idle_
 To inspect or stop the worker from the AFS checkout using its MLX environment, run
 
 ```sh
-PYTHONPATH=src .venv/bin/python -m afs.qwen_worker status
-PYTHONPATH=src .venv/bin/python -m afs.qwen_worker stop
+PYTHONPATH=. .venv/bin/python -m afs.qwen_worker status
+PYTHONPATH=. .venv/bin/python -m afs.qwen_worker stop
 ```
 
 Status does not extend the idle timer. For a one-shot reference comparison, prefix the search with `AFS_QWEN_WORKER=0`. Stop any resident worker first to avoid keeping two sets of weights in memory. Float16 scores may differ from float32 and can change close rankings.
@@ -122,7 +122,7 @@ Both file search and the shortlist use `.afs/search-qwen` inside the context roo
 From the repository root with the MLX environment active, run the following. The script indexes only `src/` in temporary storage to exclude the question file. It reports per-question paths, timings, top-one and top-five counts, and mean reciprocal rank at five.
 
 ```sh
-HF_HUB_OFFLINE=1 PYTHONPATH=src python scripts/eval_local_qwen.py
+HF_HUB_OFFLINE=1 PYTHONPATH=. python scripts/eval_local_qwen.py
 ```
 
 On the eight existing AFS core retrieval cases, text found 3 of 8 expected files in the top five. Files and local Qwen each found 6 of 8. Their mean reciprocal ranks were 0.188, 0.521 and 0.542 respectively. The same cases informed tuning. Treat this as a regression check. It does not measure full-vector indexing or compare against another embedding model. Before changing defaults, test unseen questions from real work and compare latency, retrieval and privacy exclusions.
@@ -134,7 +134,7 @@ Run from a project root. The default packet uses file ranking. Add `--local-qwen
 ```sh
 afs context packet 'How do directed messages wake an agent?'
 afs context packet --local-qwen --chars 2400 'How does the search index handle sensitive paths?'
-afs context packet --source src/afs/cli --json 'where is the search command registered?'
+afs context packet --source afs/cli --json 'where is the search command registered?'
 ```
 
 The packet contains paths, one-based line numbers, and excerpts from the current working copies of Git-tracked files. The default budget of 3,600 characters applies to the rendered packet, including labels. JSON carries additional provenance. When space allows, a matching document occupies one slot. Check its date and applicability before relying on it as a decision.

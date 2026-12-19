@@ -29,9 +29,9 @@ Use this checklist for incoming AFS VSCode extension changes (Antigravity/Cursor
 
 ## Drift Watchlist
 
-- `src/afs/mcp_server.py` tool names/input schema.
+- `afs/mcp_server.py` tool names/input schema.
 - `docs/MCP_SERVER.md` examples and defaults.
-- `src/afs/schema.py` `context_index` defaults (`auto_index`, limits, DB location).
+- `afs/schema.py` `context_index` defaults (`auto_index`, limits, DB location).
 
 If drift is detected, either:
 

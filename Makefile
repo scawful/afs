@@ -44,7 +44,7 @@ test-integration: ## Run integration tests
 	$(PYTEST) tests/ -v -m "integration and not requires_gpu"
 
 test-cov: ## Run tests with coverage report
-	$(PYTEST) tests/ -v --cov=src/afs --cov-report=term --cov-report=html --cov-report=xml
+	$(PYTEST) tests/ -v --cov=afs --cov-report=term --cov-report=html --cov-report=xml
 
 test-parallel: ## Run tests in parallel
 	$(PYTEST) tests/ -v -n auto -m "not slow and not integration"

@@ -43,7 +43,7 @@ export function locateAfsBinary(logger: vscode.OutputChannel): BinaryInfo {
       return {
         command: scriptsAfs,
         args: [],
-        env: { AFS_ROOT: root, PYTHONPATH: path.join(root, "src") },
+        env: { AFS_ROOT: root, PYTHONPATH: root },
       };
     }
   }

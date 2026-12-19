@@ -1,5 +1,5 @@
 [run]
-source = src/afs
+source = afs
 branch = True
 parallel = True
 omit =

@@ -38,7 +38,7 @@ def test_opencode_command_pack_is_small_namespaced_and_path_neutral() -> None:
 
 
 def test_bundled_gemini_antigravity_skill_is_provider_and_path_neutral() -> None:
-    content = (REPO_ROOT / "src" / "afs" / "bundled_skills" / "afs" / "SKILL.md").read_text(
+    content = (REPO_ROOT / "afs" / "bundled_skills" / "afs" / "SKILL.md").read_text(
         encoding="utf-8"
     )
 

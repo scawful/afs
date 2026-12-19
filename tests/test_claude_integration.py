@@ -41,7 +41,7 @@ def test_generate_claude_settings_includes_runtime_env() -> None:
     repo_root = Path(__file__).resolve().parents[1]
 
     assert env["AFS_ROOT"] == str(repo_root)
-    assert env["PYTHONPATH"] == str(repo_root / "src")
+    assert env["PYTHONPATH"] == str(repo_root)
     if (repo_root / ".venv").exists():
         assert env["AFS_VENV"] == str(repo_root / ".venv")
 

@@ -108,7 +108,7 @@ def _contains_afs(value: Any) -> bool:
 
 def _afs_command() -> str:
     """Return a shell-safe AFS command for manager buttons and hints."""
-    repo_script = Path(__file__).resolve().parents[2] / "scripts" / "afs"
+    repo_script = Path(__file__).resolve().parents[1] / "scripts" / "afs"
     if repo_script.exists():
         return shlex.quote(str(repo_script))
     discovered = shutil.which("afs")

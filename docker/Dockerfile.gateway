@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir \
     sse-starlette
 
 # Copy source
-COPY src/afs /app/afs
+COPY afs /app/afs
 
 # Create entry point
 ENV PYTHONPATH=/app

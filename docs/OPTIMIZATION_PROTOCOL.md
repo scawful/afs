@@ -58,7 +58,7 @@ together; and prefer deterministic code-based graders where possible. See
 The canonical JSON Schema 2020-12 files ship as package data:
 
 ```text
-src/afs/protocols/optimization/v1/
+afs/protocols/optimization/v1/
   evaluation.schema.json
   policy.schema.json
   decision.schema.json
@@ -275,6 +275,6 @@ and preserve schemas as standalone artifacts rather than inventing a C ABI.
 
 - `docs/TRAINING_FEEDBACK_RFC.md` — generic run/eval/feedback lifecycle
 - `docs/LINEAGE.md` — filesystem contracts and cross-language consumers
-- `src/afs/skill_mining.py` — future candidate proposer, not a trusted grader
-- `src/afs/verification.py` — structured checks routed through the execution broker
-- `src/afs/work_execution.py` — strongest current approval-oriented execution precedent
+- `afs/skill_mining.py` — future candidate proposer, not a trusted grader
+- `afs/verification.py` — structured checks routed through the execution broker
+- `afs/work_execution.py` — strongest current approval-oriented execution precedent

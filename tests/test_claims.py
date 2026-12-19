@@ -27,21 +27,21 @@ def _context(tmp_path: Path) -> Path:
 
 
 def test_paths_overlap_prefix_and_exact() -> None:
-    assert paths_overlap(["src/afs"], ["src/afs/claims.py"])
+    assert paths_overlap(["afs"], ["afs/claims.py"])
     assert paths_overlap(["a/b"], ["a/b"])
     assert not paths_overlap(["src/a"], ["src/b"])
 
 
 def test_claim_conflict_and_same_agent_merge(tmp_path: Path) -> None:
     store = ClaimStore(_context(tmp_path))
-    first = store.claim("cursor", ["src/afs"], repo="lab/afs", branch="main")
+    first = store.claim("cursor", ["afs"], repo="lab/afs", branch="main")
     assert first.status == "active"
     with pytest.raises(ClaimConflict):
-        store.claim("codex", ["src/afs/claims.py"])
-    merged = store.claim("cursor", ["src/afs/cli"])
+        store.claim("codex", ["afs/claims.py"])
+    merged = store.claim("cursor", ["afs/cli"])
     assert merged.claim_id == first.claim_id
-    assert "src/afs" in (merged.paths or [])
-    assert "src/afs/cli" in (merged.paths or [])
+    assert "afs" in (merged.paths or [])
+    assert "afs/cli" in (merged.paths or [])
 
 
 def test_claim_expire_renew_release(tmp_path: Path, monkeypatch) -> None:
@@ -93,7 +93,7 @@ def test_cli_claims_roundtrip(tmp_path: Path, capsys) -> None:
             str(context_root),
             "--agent",
             "cursor",
-            "src/afs",
+            "afs",
             "--json",
         ]
     )

@@ -84,7 +84,7 @@ Add to `~/.claude/claude_desktop_config.json`:
       "env": {
         "AFS_ROOT": "$AFS_ROOT",
         "AFS_VENV": "$AFS_ROOT/.venv",
-        "PYTHONPATH": "$AFS_ROOT/src"
+        "PYTHONPATH": "$AFS_ROOT"
       }
     }
   }

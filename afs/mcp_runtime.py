@@ -13,7 +13,7 @@ def discover_afs_repo_root(module_path: Path | None = None) -> Path | None:
     """Return the local AFS repo root when running from a source checkout."""
     candidate_path = (module_path or Path(__file__).resolve()).resolve()
     for candidate in candidate_path.parents:
-        if (candidate / "scripts" / "afs").exists() and (candidate / "src" / "afs").exists():
+        if (candidate / "scripts" / "afs").exists() and (candidate / "afs" / "__init__.py").exists():
             return candidate
     return None
 
@@ -32,9 +32,8 @@ def build_afs_runtime_env(
         venv_dir = repo_root / ".venv"
         if venv_dir.exists():
             env["AFS_VENV"] = str(venv_dir)
-        src_dir = repo_root / "src"
-        if src_dir.exists():
-            env["PYTHONPATH"] = str(src_dir)
+        if (repo_root / "afs").is_dir():
+            env["PYTHONPATH"] = str(repo_root)
 
     if prefer_repo_config:
         env["AFS_PREFER_REPO_CONFIG"] = "1"

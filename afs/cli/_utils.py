@@ -37,7 +37,7 @@ def _is_studio_root(path: Path) -> bool:
 def _default_studio_build_dir(studio_root: Path) -> Path:
     if studio_root.name == "studio" and studio_root.parent.name == "apps":
         repo_root = studio_root.parent.parent
-        if (repo_root / "src" / "afs").exists():
+        if (repo_root / "afs").is_dir():
             return repo_root / "build" / "studio"
     return studio_root / "build"
 
@@ -65,7 +65,7 @@ def resolve_studio_root() -> Path:
         trunk_path = Path(trunk_root).expanduser().resolve()
         candidates.append(trunk_path / "lab" / "afs_studio")
         candidates.append(trunk_path / "lab" / "afs")
-    afs_root = Path(__file__).resolve().parents[3]
+    afs_root = Path(__file__).resolve().parents[2]
     candidates.append(afs_root.parent / "afs_studio")
     candidates.append(afs_root)
 

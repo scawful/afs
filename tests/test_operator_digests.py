@@ -42,8 +42,8 @@ ValueError: boom
 def test_digest_operator_output_auto_detects_grep_matches() -> None:
     payload = digest_operator_output(
         """
-src/afs/context_pack.py:12:def build_context_pack():
-src/afs/mcp_server.py:98:context pack handling lives here
+afs/context_pack.py:12:def build_context_pack():
+afs/mcp_server.py:98:context pack handling lives here
 """.strip()
     )
 
@@ -56,8 +56,8 @@ src/afs/mcp_server.py:98:context pack handling lives here
 def test_digest_operator_output_auto_detects_diffstat() -> None:
     payload = digest_operator_output(
         """
- src/afs/context_pack.py | 12 +++++++++---
- src/afs/mcp_server.py   |  5 ++++-
+ afs/context_pack.py | 12 +++++++++---
+ afs/mcp_server.py   |  5 ++++-
  2 files changed, 14 insertions(+), 3 deletions(-)
 """.strip()
     )
@@ -107,7 +107,7 @@ def test_digest_operator_output_auto_detects_eslint_stylish_output() -> None:
 
 def test_digest_operator_output_accepts_explicit_diagnostic_kind() -> None:
     payload = digest_operator_output(
-        "src/afs/operator_digests.py:88:9: F401 `re` imported but unused",
+        "afs/operator_digests.py:88:9: F401 `re` imported but unused",
         kind="diagnostic",
     )
 

@@ -1,4 +1,4 @@
-/** AFS mount directory roles. Mirrors src/afs/models.py MountType. */
+/** AFS mount directory roles. Mirrors afs/models.py MountType. */
 export enum MountType {
   MEMORY = "memory",
   KNOWLEDGE = "knowledge",
@@ -11,7 +11,7 @@ export enum MountType {
   MONOREPO = "monorepo",
 }
 
-/** AFS directory policies. Mirrors src/afs/schema.py PolicyType. */
+/** AFS directory policies. Mirrors afs/schema.py PolicyType. */
 export enum PolicyType {
   READ_ONLY = "read_only",
   WRITABLE = "writable",

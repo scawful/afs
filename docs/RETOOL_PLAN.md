@@ -3,7 +3,7 @@
 Status: in progress → **afs-lite waves landed on `main` (2026-11-14)**. See
 [AFS_LITE_BOUNDARY.md](AFS_LITE_BOUNDARY.md) for the current product boundary.
 
-Built from a read-only audit of `src/afs/` (333 files, ~132K LOC)
+Built from a read-only audit of `afs/` (333 files, ~132K LOC)
 and the live context roots. Numbers marked (verified) were re-checked by hand;
 the rest come from the audit with file:line references below.
 
