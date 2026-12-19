@@ -20,8 +20,9 @@ from typing import Any, cast
 from .agent_jobs import AgentJobQueue
 from .artifacts import default_artifact_root
 from .config import load_config_model
-from .context_layout import LayoutStateError
+from .context_layout import LAYOUT_VERSION, LayoutStateError
 from .handoff import HandoffStore, HandoffStream
+from .scopes import resolve_scope, visible_scope_ids
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_PICKUP_INBOX = Path.home() / "Library" / "Application Support" / "AFS Pickup" / "inbox" / "latest.md"
@@ -115,6 +116,40 @@ def _clean_cell(raw: str) -> str:
     return text.strip("`").strip()
 
 
+def _split_markdown_row(line: str) -> list[str]:
+    """Split a Markdown table row on unescaped `|` delimiters, unescaping `\\|`."""
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|"):
+        bs = 0
+        idx = len(text) - 2
+        while idx >= 0 and text[idx] == "\\":
+            bs += 1
+            idx -= 1
+        if bs % 2 == 0:
+            text = text[:-1]
+    cells: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n and text[i + 1] in ("|", "\\"):
+            buf.append(text[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(buf).strip())
+            buf.clear()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
 def parse_pickup_inbox(inbox_path: Path) -> tuple[str, str, int | None, list[PickupQueueRequest]]:
     """Parse `latest.md` strictly as read-only data."""
     st = inbox_path.stat()
@@ -144,7 +179,7 @@ def parse_pickup_inbox(inbox_path: Path) -> tuple[str, str, int | None, list[Pic
             continue
 
         if in_live_requests and line.startswith("|") and line.endswith("|"):
-            cells = [c.strip() for c in line.strip("|").split("|")]
+            cells = _split_markdown_row(line)
             if len(cells) < 7:
                 continue
             first_low = cells[0].lower()
@@ -159,7 +194,7 @@ def parse_pickup_inbox(inbox_path: Path) -> tuple[str, str, int | None, list[Pic
                 owner=_clean_cell(cells[5]),
                 summary=_clean_cell(cells[6]),
             )
-            if req.request_id:
+            if req.request_id and req.repo and req.base_sha and req.owner:
                 requests.append(req)
 
     return fetched_commit, inbox_state, age_seconds, requests
@@ -198,7 +233,9 @@ def build_pickup_snapshot(
     context_root: Path | None = None,
     inbox_path: Path | None = None,
     tasks_file: Path | None = None,
-    scope_id: str = "common",
+    scope_id: str | None = None,
+    project_path: Path | None = None,
+    common: bool = False,
     limit: int = 20,
 ) -> PickupSnapshot:
     """Build a read-only snapshot of pickup queue, AFS handoffs, tasks, and active jobs."""
@@ -224,44 +261,78 @@ def build_pickup_snapshot(
             snap.warnings.append(f"pickup_inbox: {exc}")
 
     # 2. Native AFS handoffs (strictly skip if directory absent to stay read-only)
+    scoped_v2_project_only = False
     if ctx.is_dir():
         try:
             config = load_config_model()
         except (OSError, ValueError, RuntimeError):
             config = None
         if config is not None:
-            try:
-                handoff_dir = default_artifact_root(
-                    ctx,
-                    scope_id=scope_id,
-                    collection="handoffs",
-                    config=config,
-                )
-                if handoff_dir.is_dir():
-                    store = HandoffStore(ctx, scope_id=scope_id, config=config)
+            target_scopes: tuple[str, ...]
+            if scope_id is not None and scope_id.strip():
+                target_scopes = (scope_id.strip(),)
+            elif project_path is not None:
+                try:
+                    scoped = resolve_scope(
+                        ctx.resolve(),
+                        requester_path=project_path.expanduser(),
+                        common=common,
+                    )
+                    target_scopes = visible_scope_ids(scoped)
+                    scoped_v2_project_only = (
+                        scoped.layout_version == LAYOUT_VERSION
+                        and scoped.scope_id != "common"
+                    )
+                except (OSError, ValueError, LayoutStateError, PermissionError) as exc:
+                    snap.warnings.append(f"scope: {exc}")
+                    target_scopes = ()
+            else:
+                target_scopes = ("common",)
+
+            seen_streams: set[tuple[str, str]] = set()
+            for sid in target_scopes:
+                if len(snap.open_handoffs) >= limit:
+                    break
+                try:
+                    handoff_dir = default_artifact_root(
+                        ctx,
+                        scope_id=sid,
+                        collection="handoffs",
+                        config=config,
+                    )
+                    if not handoff_dir.is_dir():
+                        continue
+                    store = HandoffStore(ctx, scope_id=sid, config=config)
                     streams = cast(list[HandoffStream], store.list_streams(limit=limit))
                     packets = store.list(limit=limit)
                     unacked_streams = {
                         p.stream_id for p in packets if not p.closed and not p.acknowledged_by
                     }
                     for stream in streams:
-                        if not stream.closed:
-                            snap.open_handoffs.append(
-                                PickupHandoffItem(
-                                    stream_id=stream.stream_id,
-                                    title=stream.title,
-                                    scope_id=stream.scope_id,
-                                    revisions=stream.revision_count,
-                                    updated_at=stream.updated_at,
-                                    unacked=stream.stream_id in unacked_streams,
-                                )
+                        if stream.closed:
+                            continue
+                        key = (stream.scope_id, stream.stream_id)
+                        if key in seen_streams:
+                            continue
+                        seen_streams.add(key)
+                        snap.open_handoffs.append(
+                            PickupHandoffItem(
+                                stream_id=stream.stream_id,
+                                title=stream.title,
+                                scope_id=stream.scope_id,
+                                revisions=stream.revision_count,
+                                updated_at=stream.updated_at,
+                                unacked=stream.stream_id in unacked_streams,
                             )
-            except (OSError, ValueError, LayoutStateError, PermissionError) as exc:
-                snap.warnings.append(f"handoffs: {exc}")
+                        )
+                        if len(snap.open_handoffs) >= limit:
+                            break
+                except (OSError, ValueError, LayoutStateError, PermissionError) as exc:
+                    snap.warnings.append(f"handoffs[{sid}]: {exc}")
 
         # 3. Native AFS active agent jobs (only if jobs directory already exists; strictly read-only)
         jobs_dir = ctx / "items" / "agent_jobs"
-        if jobs_dir.is_dir():
+        if jobs_dir.is_dir() and not scoped_v2_project_only:
             try:
                 queue = AgentJobQueue(ctx)
                 for status_name in ("queue", "running", "failed"):
