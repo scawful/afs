@@ -54,6 +54,8 @@ _BUILTIN_COMMANDS: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
     ("worktrees", (), "afs.cli.coordination", "register_parsers", "Report linked git worktrees and removal candidates (read-only)."),
     ("claims", (), "afs.cli.claims", "register_parsers", "Path/repo claims with leases (SQLite under .afs/claims.sqlite3)."),
     ("insights", (), "afs.cli.insights", "register_parsers", "Research locally, reflect on attributed history, and review insights."),
+    ("digest", (), "afs.cli.digest", "register_parsers", "Build a read-only activity digest and memory stewardship summary."),
+    ("pickup", (), "afs.cli.pickup", "register_parsers", "Read-only snapshot of AFS pickup inbox, open handoffs, and active tasks."),
     ("approvals", (), "afs.cli.approvals", "register_parsers", "Manage agent approval requests."),
     ("work", (), "afs.cli.work", "register_parsers", "Manage work-assistant people, review routes, approvals, and activity."),
     ("agent-manifest", (), "afs.cli.agent_ops", "register_parsers", "Inspect the agent harness manifest."),

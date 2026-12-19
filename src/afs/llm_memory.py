@@ -57,14 +57,13 @@ _SUMMARIZER_FALLBACK_CHAIN = ["local", "gemini", "claude"]
 # Provider → default model mapping for summarization (mirrors guardrails but
 # may diverge — e.g. we can use a smaller Gemini model for summaries).
 _SUMMARIZER_MODEL_MAP: dict[str, str] = {
-    "local": "qwen2.5-coder:14b",
+    "local": os.environ.get("AFS_LOCAL_MODEL", "gemma-4-12b-it"),
     "gemini": DEFAULT_GEMINI_GENERATION_MODEL,
     "claude": DEFAULT_CLAUDE_GENERATION_MODEL,
 }
 
-# Maximum number of events to include in the prompt context.  Larger batches
-# are truncated to keep the prompt within local-model context limits.
-_MAX_EVENTS_IN_PROMPT = 80
+# Maximum number of events to include in the prompt context.
+_MAX_EVENTS_IN_PROMPT = 200
 
 # Lock file name written next to the checkpoint during LLM summarization.
 _LOCK_FILENAME = "llm_summarizer.lock"
