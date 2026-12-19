@@ -22,7 +22,7 @@ def pickup_command(args: argparse.Namespace) -> int:
         context_root=ctx,
         inbox_path=inbox,
         tasks_file=tasks,
-        scope_id=str(getattr(args, "scope", "global") or "global"),
+        scope_id=str(getattr(args, "scope", "common") or "common"),
         limit=max(1, int(getattr(args, "limit", 20))),
     )
     if getattr(args, "json", False):
@@ -40,7 +40,7 @@ def register_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
     parser.add_argument("--context", default=None, help="Override AFS context root (default: ~/.context).")
     parser.add_argument("--inbox", default=None, help="Override private AFS Pickup latest.md path.")
     parser.add_argument("--tasks-file", default=None, help="Override active markdown tasks file.")
-    parser.add_argument("--scope", default="global", help="AFS scope id for handoffs (default: global).")
+    parser.add_argument("--scope", default="common", help="AFS scope id for handoffs (default: common).")
     parser.add_argument("--limit", type=int, default=20, help="Max items per section.")
     parser.add_argument("--json", action="store_true", help="Output structured JSON.")
     parser.set_defaults(func=pickup_command, _skip_cli_history=True)
