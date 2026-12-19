@@ -84,3 +84,51 @@ def test_pickup_cli_json_handles_missing_inbox(tmp_path: Path, capsys) -> None:
     assert payload["authority"] == "data_only"
     assert payload["inbox_present"] is False
     assert payload["counts"]["queue_requests"] == 0
+
+
+def test_pickup_reads_real_populated_job_queue_without_creating_lockfile(tmp_path: Path) -> None:
+    from afs.agent_jobs import AgentJobQueue
+    from afs.digest import DigestRequest, build_activity_digest
+
+    ctx = tmp_path / ".context"
+    ctx.mkdir()
+    queue = AgentJobQueue(ctx)
+    j_queue = queue.create("Queued task", prompt="check queue")
+    j_run = queue.create("Running task", prompt="check running")
+    queue.move(j_run.id, "running")
+    j_fail = queue.create("Failed task", prompt="check failed")
+    queue.move(j_fail.id, "failed")
+
+    # Control 1: preexisting lock file — pickup sees all 3 states and mutates nothing.
+    lock_file = ctx / "items" / "agent_jobs" / ".queue-state.lock"
+    assert lock_file.exists()
+    before_with_lock = _snapshot_tree(ctx)
+    snap_with_lock = build_pickup_snapshot(
+        context_root=ctx,
+        inbox_path=tmp_path / "missing.md",
+        tasks_file=tmp_path / "missing_tasks.md",
+    )
+    assert _snapshot_tree(ctx) == before_with_lock
+    assert not snap_with_lock.warnings
+    assert {j["id"] for j in snap_with_lock.active_jobs} == {j_queue.id, j_run.id, j_fail.id}
+    assert {j["state"] for j in snap_with_lock.active_jobs} == {"queue", "running", "failed"}
+
+    # Control 2: populated queue root with NO lock file — first read must NOT create .queue-state.lock!
+    lock_file.unlink()
+    assert not lock_file.exists()
+    before_no_lock = _snapshot_tree(ctx)
+    snap_no_lock = build_pickup_snapshot(
+        context_root=ctx,
+        inbox_path=tmp_path / "missing.md",
+        tasks_file=tmp_path / "missing_tasks.md",
+    )
+    digest_no_lock = build_activity_digest(DigestRequest(context_root=ctx, days=7))
+    after_no_lock = _snapshot_tree(ctx)
+
+    assert not lock_file.exists()
+    assert after_no_lock == before_no_lock
+    assert not snap_no_lock.warnings
+    assert {j["id"] for j in snap_no_lock.active_jobs} == {j_queue.id, j_run.id, j_fail.id}
+    assert digest_no_lock.jobs["counts"].get("queue") == 1
+    assert digest_no_lock.jobs["counts"].get("running") == 1
+    assert digest_no_lock.jobs["counts"].get("failed") == 1

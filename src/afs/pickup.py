@@ -198,7 +198,7 @@ def build_pickup_snapshot(
     context_root: Path | None = None,
     inbox_path: Path | None = None,
     tasks_file: Path | None = None,
-    scope_id: str = "global",
+    scope_id: str = "common",
     limit: int = 20,
 ) -> PickupSnapshot:
     """Build a read-only snapshot of pickup queue, AFS handoffs, tasks, and active jobs."""
@@ -259,13 +259,13 @@ def build_pickup_snapshot(
             except (OSError, ValueError, LayoutStateError, PermissionError) as exc:
                 snap.warnings.append(f"handoffs: {exc}")
 
-        # 3. Native AFS active agent jobs (only if jobs directory already exists)
+        # 3. Native AFS active agent jobs (only if jobs directory already exists; strictly read-only)
         jobs_dir = ctx / "items" / "agent_jobs"
         if jobs_dir.is_dir():
             try:
                 queue = AgentJobQueue(ctx)
-                for status_name in ("queued", "active", "in_progress", "failed"):
-                    for job in queue.list(status=status_name)[:limit]:
+                for status_name in ("queue", "running", "failed"):
+                    for job in queue.list(status=status_name, read_only=True)[:limit]:
                         snap.active_jobs.append(
                             {
                                 "id": job.id,
