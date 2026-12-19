@@ -100,7 +100,7 @@ def file_lock(path: Path, *, timeout: float = 5.0) -> Iterator[None]:
             except OSError as exc:
                 if time.monotonic() >= deadline:
                     message = f"Lock timeout on {lock_path} after {timeout:.1f}s"
-                    logger.error(message)
+                    logger.debug(message)
                     raise TimeoutError(message) from exc
                 time.sleep(0.05)
         yield
@@ -332,7 +332,7 @@ def resolve_model(
             else default_gemini_generation_model()
         ),
         "codex": "codex",
-        "local": "qwen2.5-coder:14b",
+        "local": os.environ.get("AFS_LOCAL_MODEL", "gemma-4-12b-it"),
     }
 
     for provider in chain:
@@ -350,7 +350,7 @@ def resolve_model(
     # Last resort: local always works
     return ModelRoute(
         provider="local",
-        model_id="qwen2.5-coder:14b",
+        model_id=os.environ.get("AFS_LOCAL_MODEL", "gemma-4-12b-it"),
         reason="all quotas exhausted, falling back to local",
     )
 

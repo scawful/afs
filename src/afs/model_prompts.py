@@ -29,7 +29,7 @@ from .verification import (
     redact_verification_argv,
 )
 
-_HOOK_SKILL_BODY_CHARS = 1_000
+_HOOK_SKILL_BODY_CHARS = 3_000
 logger = logging.getLogger(__name__)
 
 
@@ -632,11 +632,11 @@ def _session_context_block(
     scratchpad = state.get("scratchpad", {})
     scratchpad_text = scratchpad.get("state_text", "")
     if scratchpad_text:
-        lines.append(f"Scratchpad state excerpt (untrusted): {scratchpad_text[:500]}")
+        lines.append(f"Scratchpad state excerpt (untrusted): {scratchpad_text[:1600]}")
 
     deferred = scratchpad.get("deferred_text", "")
     if deferred:
-        lines.append(f"Deferred excerpt (untrusted): {deferred[:300]}")
+        lines.append(f"Deferred excerpt (untrusted): {deferred[:800]}")
 
     # Recent drift summary
     diff = state.get("diff", {})
@@ -773,17 +773,12 @@ def _work_communication_contract_block(
 
     marker = " ".join(text_parts).lower()
     work_terms = (
-        "comment",
         "design doc",
-        "documentation",
-        "docs",
+        "documentation draft",
+        "draft a reply",
         "email",
-        "message",
-        "post",
-        "requirements",
-        "reply",
+        "reply comment",
         "review response",
-        "send",
         "technical requirements",
         "ticket",
         "work context",

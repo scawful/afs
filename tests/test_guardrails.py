@@ -212,7 +212,7 @@ class TestResolveModel:
         tracker = QuotaTracker(path=tmp_path / "quota.json")
         route = resolve_model(quota_tracker=tracker, task_tier="background")
         assert route.provider == "local"
-        assert route.model_id == "qwen2.5-coder:14b"
+        assert route.model_id == "gemma-4-12b-it"
 
     def test_fallback_on_quota_exhaustion(self, tmp_path: Path) -> None:
         tracker = QuotaTracker(

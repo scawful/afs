@@ -263,14 +263,22 @@ def _render_text(briefing: dict[str, Any], short: bool = False) -> str:
             lines.append(f"  [{priority or '-'}] {title} ({status})")
         lines.append("")
 
-    # Active agents
+    # Active agents (deduplicated so zombie/repeated registry entries never spam briefings)
     if briefing["active_agents"]:
-        lines.append("--- Active Agents ---")
+        deduped: dict[tuple[str, str, str], int] = {}
         for a in briefing["active_agents"]:
-            name = a.get("name", "unknown")
-            task = a.get("task", "")
-            status = a.get("status", "unknown")
-            lines.append(f"  {name}: {task} [{status}]")
+            key = (
+                str(a.get("name", "unknown")),
+                str(a.get("task", "")),
+                str(a.get("status", "unknown")),
+            )
+            deduped[key] = deduped.get(key, 0) + 1
+        lines.append("--- Active Agents ---")
+        for (name, task, status), count in list(deduped.items())[:10]:
+            suffix = f" (x{count})" if count > 1 else ""
+            lines.append(f"  {name}: {task} [{status}]{suffix}")
+        if len(deduped) > 10:
+            lines.append(f"  ... and {len(deduped) - 10} more unique agent entries")
         lines.append("")
 
     return "\n".join(lines)
