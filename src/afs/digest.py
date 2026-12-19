@@ -373,7 +373,7 @@ def _collect_jobs(
         }
 
     try:
-        jobs = AgentJobQueue(context_root).list()
+        jobs = AgentJobQueue(context_root).list(read_only=True)
     except (OSError, ValueError, LayoutStateError, PermissionError) as exc:
         warnings.append(f"jobs: {exc}")
         return {"included": True, "counts": {}, "attention": []}

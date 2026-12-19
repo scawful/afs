@@ -475,11 +475,11 @@ class AgentJobQueue:
                     break
             return None
 
-    def list(self, *, status: str | None = None) -> list[AgentJob]:
+    def list(self, *, status: str | None = None, read_only: bool = False) -> list[AgentJob]:
         if not self._root.exists():
             return []
         self._assert_queue_directory(self._root)
-        with file_lock(self._lock_path()):
+        with file_lock(self._lock_path(), create=not read_only):
             return self._list_unlocked(status=status)
 
     def _list_unlocked(self, *, status: str | None = None) -> builtins.list[AgentJob]:

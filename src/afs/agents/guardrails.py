@@ -83,14 +83,29 @@ def _unlock(fd: int) -> None:
 
 
 @contextmanager
-def file_lock(path: Path, *, timeout: float = 5.0) -> Iterator[None]:
-    """Acquire a non-blocking advisory file lock on ``<path>.lock`` with a bounded timeout."""
+def file_lock(path: Path, *, timeout: float = 5.0, create: bool = True) -> Iterator[None]:
+    """Acquire a non-blocking advisory file lock on ``<path>.lock`` with a bounded timeout.
+
+    When ``create=False``, strictly avoids creating directories or ``.lock`` files on
+    read-only paths: if no lock file exists yet, yields immediately without mutating disk.
+    """
     lock_path = path.with_suffix(path.suffix + ".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if create:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    elif not lock_path.exists():
+        yield
+        return
     fd: int | None = None
     acquired = False
     try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+        flags = (os.O_CREAT | os.O_RDWR) if create else os.O_RDWR
+        try:
+            fd = os.open(str(lock_path), flags)
+        except FileNotFoundError:
+            if not create:
+                yield
+                return
+            raise
         deadline = time.monotonic() + timeout
         while True:
             try:
