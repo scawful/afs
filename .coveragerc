@@ -50,5 +50,5 @@ output = coverage.xml
 
 [paths]
 source =
-    src/
+    afs/
     */site-packages/
