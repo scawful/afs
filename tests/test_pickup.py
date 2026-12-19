@@ -132,3 +132,97 @@ def test_pickup_reads_real_populated_job_queue_without_creating_lockfile(tmp_pat
     assert digest_no_lock.jobs["counts"].get("queue") == 1
     assert digest_no_lock.jobs["counts"].get("running") == 1
     assert digest_no_lock.jobs["counts"].get("failed") == 1
+
+
+def test_pickup_escaped_pipe_and_incomplete_row_filtering(tmp_path: Path) -> None:
+    ctx = tmp_path / ".context"
+    ctx.mkdir()
+    inbox = tmp_path / "latest.md"
+    inbox.write_text(
+        """Fetched commit: 11223344556677889900aabbccddeeff00112233
+State: FETCHED ONLY
+
+## Live Requests
+
+| Request ID | Repo | Kind | Status | Base SHA | Owner | Summary |
+| --- | --- | --- | --- | --- | --- | --- |
+| [`20261218-escaped`](requests/e.md) | `scawful/afs` | `patch` | `OPEN` | `5f7508c9` | mac-owner | Keep a \\| b and path\\\\x intact |
+| `20261218-blank-repo` |  | `patch` | `OPEN` | `5f7508c9` | mac-owner | Missing repo should be ignored |
+| `20261218-blank-sha` | `scawful/afs` | `patch` | `OPEN` |  | mac-owner | Missing base SHA should be ignored |
+| `20261218-blank-owner` | `scawful/afs` | `patch` | `OPEN` | `5f7508c9` |  | Missing owner should be ignored |
+""",
+        encoding="utf-8",
+    )
+
+    before = _snapshot_tree(tmp_path)
+    snap = build_pickup_snapshot(
+        context_root=ctx,
+        inbox_path=inbox,
+        tasks_file=tmp_path / "missing_tasks.md",
+    )
+    assert _snapshot_tree(tmp_path) == before
+    assert len(snap.queue_requests) == 1
+    req = snap.queue_requests[0]
+    assert req.request_id == "20261218-escaped"
+    assert req.summary == r"Keep a | b and path\x intact"
+
+
+def test_pickup_v2_multi_scope_isolation_and_zero_mutation(tmp_path: Path) -> None:
+    from afs.context_layout import scaffold_v2
+    from afs.handoff import HandoffStore
+    from afs.project_registry import ProjectRegistry
+
+    ctx = tmp_path / "central_context"
+    scaffold_v2(ctx)
+
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+
+    registry = ProjectRegistry(ctx)
+    rec_a = registry.register(proj_a)
+    rec_b = registry.register(proj_b)
+
+    HandoffStore(ctx, scope_id="common").create(
+        agent_name="mac-owner",
+        title="Common Shared Handoff",
+        stream_id="common-stream",
+    )
+    HandoffStore(ctx, scope_id=rec_a.scope_id).create(
+        agent_name="mac-owner",
+        title="Project A Handoff",
+        stream_id="proj-a-stream",
+    )
+    HandoffStore(ctx, scope_id=rec_b.scope_id).create(
+        agent_name="mac-owner",
+        title="Project B Secret Handoff",
+        stream_id="proj-b-stream",
+    )
+
+    before = _snapshot_tree(ctx)
+    snap_a = build_pickup_snapshot(
+        context_root=ctx,
+        inbox_path=tmp_path / "missing.md",
+        tasks_file=tmp_path / "missing_tasks.md",
+        project_path=proj_a,
+    )
+    snap_common = build_pickup_snapshot(
+        context_root=ctx,
+        inbox_path=tmp_path / "missing.md",
+        tasks_file=tmp_path / "missing_tasks.md",
+    )
+    after = _snapshot_tree(ctx)
+
+    assert before == after
+    assert not snap_a.warnings
+    assert not snap_common.warnings
+
+    a_titles = {h.title for h in snap_a.open_handoffs}
+    assert "Project A Handoff" in a_titles
+    assert "Common Shared Handoff" in a_titles
+    assert "Project B Secret Handoff" not in a_titles
+
+    common_titles = {h.title for h in snap_common.open_handoffs}
+    assert common_titles == {"Common Shared Handoff"}
+
