@@ -148,3 +148,35 @@ def test_message_store_add_ack_validates_status_and_deduplicates(tmp_path: Path)
     assert len(done) == 2
     assert len(done_dup) == 2
     assert len(downgrade) == 2
+
+
+def test_inbox_preview_counts_filtered_rows_but_loads_only_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from afs import message_store
+
+    bus = MessageBus(_context(tmp_path), scope_id="project:alpha")
+    assert bus.inbox("cursor", limit=2, include_total=True) == []
+    for i in range(8):
+        bus.send("codex", "request", {"n": i}, to="cursor")
+    done = bus.send("codex", "request", {}, to="cursor")
+    bus.ack(done.id, "cursor", status="done")
+    bus.send("cursor", "status", {})
+    bus.send("codex", "request", {}, to="claude")
+    full = bus.inbox("cursor", limit=0)
+    assert len(full) == 8
+    assert all("total" not in entry for entry in full)
+    bus.ack(full[-1]["id"], "cursor")
+    full[-1]["state"] = "read"
+
+    decoded = []
+    decode = message_store._row_to_dict
+
+    def track(row):
+        decoded.append(row["id"])
+        return decode(row)
+
+    monkeypatch.setattr(message_store, "_row_to_dict", track)
+    preview = bus.inbox("cursor", limit=2, include_total=True)
+    assert preview == [dict(entry, total=8) for entry in full[-2:]]
+    assert decoded == [entry["id"] for entry in preview]

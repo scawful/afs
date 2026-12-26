@@ -286,9 +286,9 @@ def _pending_messages(
         config=manager.config,
         include_legacy=scope.layout_version != LAYOUT_VERSION,
     )
-    entries = bus.inbox(agent, limit=0)
+    entries = bus.inbox(agent, limit=MAX_PENDING_MESSAGES, include_total=True)
     return {
-        "total": len(entries),
+        "total": entries[0]["total"] if entries else 0,
         "items": [
             {
                 "id": entry["id"],
@@ -297,7 +297,7 @@ def _pending_messages(
                 "state": entry["state"],
                 "summary": message_summary(entry.get("payload"), width=160),
             }
-            for entry in entries[-MAX_PENDING_MESSAGES:]
+            for entry in entries
         ],
         "ack_command": f"afs messages ack <id> --by {agent} --done",
     }

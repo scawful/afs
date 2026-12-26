@@ -328,6 +328,7 @@ class MessageStore:
         exclude_from_norm: str | None = None,
         include_broadcasts: bool = True,
         exclude_done_for: str | None = None,
+        include_total: bool = False,
         limit: int = 0,
     ) -> list[dict[str, Any]]:
         if scope_ids is not None and not scope_ids and not include_unscoped:
@@ -351,6 +352,7 @@ class MessageStore:
                 exclude_from_norm=exclude_from_norm,
                 include_broadcasts=include_broadcasts,
                 exclude_done_for=exclude_done_for,
+                include_total=include_total,
                 limit=limit,
             )
 
@@ -371,6 +373,7 @@ class MessageStore:
         exclude_from_norm: str | None = None,
         include_broadcasts: bool = True,
         exclude_done_for: str | None = None,
+        include_total: bool = False,
         limit: int = 0,
     ) -> list[dict[str, Any]]:
         clauses = ["(expires_at IS NULL OR expires_at > ?)"]
@@ -425,19 +428,32 @@ class MessageStore:
             clauses.append("from_norm != ?")
             params.append(exclude_from_norm)
         if exclude_done_for:
+            # Build the recipient's done set once. A correlated lookup can
+            # rescan every done ack per message. message_id is NOT NULL.
             clauses.append(
                 """
-                NOT EXISTS (
-                    SELECT 1 FROM message_acks AS a
-                    WHERE a.message_id = messages.id
-                      AND a.by_norm = ?
-                      AND a.status = 'done'
+                messages.id NOT IN (
+                    SELECT message_id FROM message_acks
+                    WHERE by_norm = ? AND status = 'done'
                 )
                 """
             )
             params.append(exclude_done_for)
         where = " AND ".join(clauses)
-        if limit > 0:
+        if include_total:
+            # Count and page the same snapshot. Keep large payloads out of
+            # the window and sort, then fetch only the selected messages.
+            sql = f"""
+                WITH page AS (
+                    SELECT rowid AS rid, COUNT(*) OVER () AS total
+                    FROM messages WHERE {where}
+                    ORDER BY timestamp DESC, id DESC LIMIT ?
+                )
+                SELECT m.*, page.total FROM page JOIN messages AS m ON m.rowid = page.rid
+                ORDER BY m.timestamp ASC, m.id ASC
+            """
+            params.append(limit if limit > 0 else -1)
+        elif limit > 0:
             sql = f"""
                 SELECT * FROM (
                     SELECT * FROM messages
@@ -451,6 +467,8 @@ class MessageStore:
         else:
             sql = f"SELECT * FROM messages WHERE {where} ORDER BY timestamp ASC, id ASC"
         rows = connection.execute(sql, params).fetchall()
+        if include_total:
+            return [{**_row_to_dict(row), "total": row["total"]} for row in rows]
         return [_row_to_dict(row) for row in rows]
 
     def acks(self, message_id: str) -> list[dict[str, str]]:

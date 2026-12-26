@@ -378,11 +378,14 @@ class HivemindBus:
         msg_type: str | None = None,
         topic: str | None = None,
         include_done: bool = False,
+        include_total: bool = False,
         include_broadcasts: bool = True,
         since: datetime | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """Return messages for *recipient* with that recipient's ack state.
+
+        With *include_total*, each entry includes the count before limiting.
 
         Each entry is the message dict plus ``state`` (``unread``, ``read``
         or ``done``). The recipient's own messages are excluded. Sender
@@ -404,12 +407,17 @@ class HivemindBus:
             include_broadcasts=include_broadcasts,
             exclude_from_norm=me,
             exclude_done_for=None if include_done else me,
+            include_total=include_total,
             limit=limit,
             **self._scope_kwargs(),
         )
         states = store.states_for([str(row["id"]) for row in rows], me)
         return [
-            {**self._load(row).to_dict(), "state": states.get(str(row["id"]), "unread")}
+            {
+                **self._load(row).to_dict(),
+                "state": states.get(str(row["id"]), "unread"),
+                **({"total": row["total"]} if include_total else {}),
+            }
             for row in rows
         ]
 
