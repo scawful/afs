@@ -133,3 +133,54 @@ def test_search_ranks_before_limit_and_manifest_counts_only_valid_records(memory
     assert memory["memory_manifest"] == [
         {"topic": "domain:routing", "entry_count": 3, "latest": "2026-12-25T02:00:00Z"}
     ]
+
+
+def test_project_memory_evidence_scope_and_supersession(tmp_path):
+    from afs.context_layout import scaffold_v2
+    from afs.memory_consolidation import coordination_summary, record_memory
+    from afs.messages import MessageBus
+    from afs.project_registry import ProjectRegistry
+    from afs.schema import AFSConfig, GeneralConfig
+
+    context = tmp_path / "central"
+    scaffold_v2(context)
+    config = AFSConfig(general=GeneralConfig(context_root=context))
+    project = tmp_path / "project"
+    other = tmp_path / "other"
+    project.mkdir()
+    other.mkdir()
+    registry = ProjectRegistry(context)
+    a = registry.register(project)
+    b = registry.register(other)
+    kwargs = {"config": config, "project_path": project}
+    common = context / "memory" / "common"
+    common.mkdir(exist_ok=True, parents=True)
+    (common / "entries.jsonl").write_text('{"id":"shared","instruction":"route"}\n')
+
+    def add(text, verified, links):
+        return record_memory(context, subject="route", text=text, verified=verified,
+                             supersedes=links, evidence=["tests/smoke.py"], **kwargs)
+
+    old = add("obsolete detour", True, [])
+    with pytest.raises(ValueError):
+        add("draft", False, [old["id"]])
+    with pytest.raises(ValueError):
+        add("overwrite common", True, ["shared"])
+    new = add("use the east gate", True, [old["id"]])
+    add("newer speculation", False, [])
+    assert search_memory(context, "route", **kwargs)[0]["id"] == new["id"]
+    assert search_memory(context, "gate east", **kwargs)[0]["id"] == new["id"]
+    assert search_memory(context, "detour", **kwargs) == []
+    assert [e["id"] for e in search_memory(context, "route", config=config, project_path=other)] == ["shared"]
+    assert not search_memory(context, "east", config=config)
+    bus = MessageBus(context, scope_id=a.scope_id, config=config)
+    MessageBus(context, scope_id=b.scope_id, config=config).send("peer", "private", {})
+    for _ in range(3):
+        bus.send("peer", "handoff", {"text": "private body"}, to="codex")
+    summary = coordination_summary(context, write=True, **kwargs)
+    assert len(summary["groups"]) == 1 and summary["groups"][0]["count"] == 3
+    assert "private" not in json.dumps(summary)
+    assert len(bus.inbox("codex")) == 3
+    assert coordination_summary(context, write=True, **kwargs) == summary
+    assert search_memory(context, "domain:coordination", **kwargs) == [summary]
+    assert not search_memory(context, "domain:coordination", config=config, project_path=other)

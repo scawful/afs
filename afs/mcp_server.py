@@ -2012,9 +2012,13 @@ def _tool_hivemind_read(arguments: dict[str, Any], manager: AFSManager) -> dict[
                 msg_type=msg_type,
                 topic=topic,
                 include_done=arguments.get("include_done") is True,
+                category=arguments.get("category"),
+                mailbox=arguments.get("mailbox", "active"),
                 limit=limit,
             ),
         }
+    if "category" in arguments or "mailbox" in arguments:
+        raise ValueError("inbox filters require a recipient")
     messages = bus.read(agent_name=agent_name, msg_type=msg_type, topic=topic, limit=limit)
     return {
         "scope_id": "all-projects" if allow_all_projects else scoped.scope_id,
@@ -3096,12 +3100,15 @@ def _tool_memory_status(arguments: dict[str, Any], manager: AFSManager) -> dict[
 def _tool_memory_search(arguments: dict[str, Any], manager: AFSManager) -> dict[str, Any]:
     from .memory_consolidation import search_memory
 
-    context_path = _resolve_context_path(arguments, manager)
+    context_path, scope = _resolve_mcp_scope(arguments, manager)
     query = str(arguments.get("query", "")).strip()
     if not query:
         return {"error": "query is required", "results": []}
     limit = _coerce_int(arguments.get("limit"), default=10, minimum=1, maximum=100)
-    results = search_memory(context_path, query, config=manager.config, limit=limit)
+    results = search_memory(
+        context_path, query, config=manager.config, limit=limit,
+        project_path=scope.requester_path if scope.project_id else None,
+    )
     return {"query": query, "results": results, "count": len(results)}
 
 

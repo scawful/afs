@@ -882,6 +882,11 @@ def messages_archive_command(args: argparse.Namespace) -> int:
 def messages_list_command(args: argparse.Namespace) -> int:
     bus = _message_bus(args)
     recipient = getattr(args, "to", None)
+    category = getattr(args, "category", None)
+    mailbox = getattr(args, "mailbox", "active")
+    if not recipient and (category or mailbox != "active"):
+        print("inbox filters require --to", file=sys.stderr)
+        return 1
     if recipient:
         entries = bus.inbox(
             recipient,
@@ -889,6 +894,8 @@ def messages_list_command(args: argparse.Namespace) -> int:
             msg_type=args.type,
             topic=args.topic,
             include_done=bool(getattr(args, "include_done", False)),
+            category=category,
+            mailbox=mailbox,
             limit=args.limit,
         )
         if args.json:
@@ -901,7 +908,7 @@ def messages_list_command(args: argparse.Namespace) -> int:
                 summary = message_summary(entry.get("payload"))
                 print(
                     f"{entry['timestamp'][:19]}  {entry['id']}  [{entry['state']}]  "
-                    f"{entry['from']}{target}: {summary}"
+                    f"[{entry['category']}] {entry['from']}{target}: {summary}"
                 )
         return 0
     messages = bus.read(
@@ -1424,6 +1431,8 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     listing.add_argument(
         "--include-done", action="store_true", help="With --to, also show done and archived messages."
     )
+    listing.add_argument("--category", choices=("direct", "inherited", "broadcast"))
+    listing.add_argument("--mailbox", choices=("active", "automatic", "archived", "expired"), default="active")
     listing.add_argument("--type")
     listing.add_argument("--topic")
     listing.add_argument("--limit", type=int, default=50)

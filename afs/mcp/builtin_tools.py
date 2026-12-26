@@ -167,6 +167,8 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
                         "description": "Inbox for this agent: direct, family, and broadcast messages.",
                     },
                     "include_done": {"type": "boolean", "default": False},
+                    "category": {"type": "string", "enum": ["direct", "inherited", "broadcast"]},
+                    "mailbox": {"type": "string", "enum": ["active", "automatic", "archived", "expired"]},
                     "type": {"type": "string"},
                     "topic": {"type": "string"},
                     "limit": {"type": "integer", "default": 50},
@@ -1849,7 +1851,7 @@ def build_builtin_tool_definitions() -> list[MCPToolDefinition]:
             input_schema={
                 "type": "object",
                 "properties": {
-                    "context_path": {"type": "string", "description": "Context path."},
+                    **_mcp_scope_properties(),
                     "query": {"type": "string", "description": "Search query."},
                     "limit": {"type": "integer", "default": 10, "description": "Max results."},
                 },

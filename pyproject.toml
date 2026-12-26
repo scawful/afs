@@ -247,7 +247,6 @@ module = [
     "afs.cli._help",
     "afs.cli.antigravity",
     "afs.cli.briefing",
-    "afs.cli.context",
     "afs.cli.embeddings",
     "afs.cli.gemini",
     "afs.cli.review",

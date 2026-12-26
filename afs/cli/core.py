@@ -1195,6 +1195,26 @@ def memory_status_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def memory_project_command(args: argparse.Namespace) -> int:
+    from ..memory_consolidation import coordination_summary, record_memory
+
+    manager = load_manager(Path(args.config).expanduser().resolve() if args.config else None)
+    project, context, _, _ = resolve_context_paths(args, manager)
+    try:
+        if args.memory_command == "record":
+            entry = record_memory(
+                context, config=manager.config, project_path=project, subject=args.subject,
+                text=args.text, evidence=args.evidence, verified=args.verified, supersedes=args.supersedes,
+            )
+        else:
+            entry = coordination_summary(context, config=manager.config, project_path=project, write=args.write)
+    except ValueError as exc:
+        print(str(exc))
+        return 1
+    print(json.dumps(entry, indent=2))
+    return 0
+
+
 def memory_search_command(args: argparse.Namespace) -> int:
     """Search memory entries."""
     from ..memory_consolidation import search_memory
@@ -1204,7 +1224,8 @@ def memory_search_command(args: argparse.Namespace) -> int:
     )
     manager = load_manager(config_path)
     context_path = _resolve_command_context(args)
-    results = search_memory(context_path, args.query, config=manager.config, limit=args.limit)
+    project = Path(args.path) if args.path else Path.cwd()
+    results = search_memory(context_path, args.query, config=manager.config, limit=args.limit, project_path=project)
     if args.json:
         print(json.dumps(results, indent=2))
         return 0
@@ -1214,7 +1235,8 @@ def memory_search_command(args: argparse.Namespace) -> int:
     for entry in results:
         entry_id = entry.get("id", "?")
         instruction = str(entry.get("instruction", ""))[:80]
-        print(f"  {entry_id}: {instruction}")
+        verification = entry.get("verification", "unverified")
+        print(f"  {entry_id} [{verification}] {instruction}")
     return 0
 
 
@@ -2680,6 +2702,19 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
     add_context_args(memory_status_p)
     memory_status_p.add_argument("--json", action="store_true", help="Output JSON.")
     memory_status_p.set_defaults(func=memory_status_command)
+
+    record = memory_sub.add_parser("record", help="Append an evidence-backed project decision.")
+    add_context_args(record)
+    record.add_argument("subject")
+    record.add_argument("--text", required=True)
+    record.add_argument("--evidence", action="append", required=True)
+    record.add_argument("--verified", action="store_true", help="Attest that the evidence was checked.")
+    record.add_argument("--supersedes", action="append", default=[])
+    record.set_defaults(func=memory_project_command)
+    coordination = memory_sub.add_parser("coordination", help="Summarize project message metadata.")
+    add_context_args(coordination)
+    coordination.add_argument("--write", action="store_true", help="Refresh the project snapshot.")
+    coordination.set_defaults(func=memory_project_command)
 
     memory_search_p = memory_sub.add_parser("search", help="Search memory entries.")
     add_context_args(memory_search_p)

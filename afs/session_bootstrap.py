@@ -1700,13 +1700,17 @@ def _collect_memory(
     summary_dirs = [
         root / manager.config.memory_consolidation.summary_dir_name for root in roots
     ]
-    from .memory_consolidation import iter_memory_entries
+    from .memory_consolidation import current_entries
 
     safe_paths = [
         path for root, path in zip(roots, entries_paths, strict=True)
         if _safe_scoped_candidate(path, root=root, scoped=scope) is not None
     ]
-    entries = iter_memory_entries(
+    safe_paths.extend(
+        root / "coordination.jsonl" for root in roots
+        if _safe_scoped_candidate(root / "coordination.jsonl", root=root, scoped=scope) is not None
+    )
+    entries = current_entries(
         safe_paths, context_root=context_path if scope.layout_version == LAYOUT_VERSION else None
     )
     entries_count, manifest = _build_memory_manifest(entries)

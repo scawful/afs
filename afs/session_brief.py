@@ -289,8 +289,10 @@ def _pending_messages(
         config=manager.config,
         include_legacy=scope.layout_version != LAYOUT_VERSION,
     )
-    entries = bus.inbox(agent, limit=MAX_PENDING_MESSAGES, include_total=True)
+    entries = bus.inbox(agent, limit=MAX_PENDING_MESSAGES, include_total=True, prioritize=True)
+    expired = bus.inbox(agent, mailbox="expired", limit=1, include_total=True)
     return {
+        "expired_actions": expired[0]["total"] if expired else 0,
         "total": entries[0]["total"] if entries else 0,
         "items": [
             {
@@ -298,6 +300,7 @@ def _pending_messages(
                 "from": entry["from"],
                 "to": entry.get("to"),
                 "type": entry["type"],
+                "category": entry["category"],
                 "timestamp": entry["timestamp"],
                 "state": entry["state"],
                 "summary": message_summary(entry.get("payload"), width=160),
@@ -508,9 +511,15 @@ def render_session_brief(summary: dict[str, Any]) -> str:
         for item in messages["items"]:
             target = _clip(item.get("to") or "broadcast", 64)
             kind = _clip(item.get("type") or "message", 32)
+            route = item.get("category", "direct")
             lines.append(
-                f"- {item['id']} [{item['state']}] {kind} {item['from']} -> {target}: {item['summary']}"
+                f"- {item['id']} [{item['state']}] [{route}] {kind} {item['from']} -> {target}: {item['summary']}"
             )
+    if messages.get("expired_actions"):
+        lines.append(
+            f"Expired actions for review only ({messages['expired_actions']}). "
+            f"afs messages list --to {agent} --mailbox expired"
+        )
     handoffs = pending.get("handoffs") or {}
     if handoffs.get("total"):
         lines.extend(["", f"Handoffs for {agent} ({handoffs['total']}):"])

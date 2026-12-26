@@ -30,6 +30,34 @@ The brief labels messages with their type and destination and shows the last
 modification time of each working note. That time records a file change, not
 verification of its contents. Check the source before acting on old notes.
 
+### Inbox routing and automatic archive
+
+Use `afs messages list --to NAME --category direct` for explicitly addressed
+messages. The other categories are `inherited` for family matches and
+`broadcast` for unnamed mail or all-agent recipients. An explicit match takes
+precedence. A short brief selects up to five messages, giving action items
+priority over routine updates. The total still counts all active messages.
+
+`--mailbox automatic` shows routine traffic outside the active view.
+Status updates move after 7 days, info after 14 days, claims and releases after
+30 days. This is a query filter. No acknowledgment is added. Explicitly
+addressed unread mail, replies and other types stay active. The filter relies
+on types and structured fields. Use `request` or `handoff` for work, even when
+the text of a status update might seem clear. Routine mail still follows the
+existing TTL and cleanup policy.
+
+Open requests, handoffs, tasks, blockers and structured action fields survive
+cleanup. On expiry, `--mailbox expired` keeps them available for review.
+The brief shows the count without replaying obsolete instructions.
+Each exact recipient must finish a directed action before
+cleanup can remove it. An inherited acknowledgment does not finish a named
+recipient's work. Broadcast actions remain preserved. Document handoffs
+continue to use their own lifecycle.
+
+`--mailbox archived` selects deliberately archived messages. The CLI and
+`messages.read` MCP tool accept the same category and mailbox values with
+a recipient. Omit filters to see the combined active inbox.
+
 ### Inbox recovery
 
 Run `afs messages archive --to NAME --path PROJECT` to preview the open
@@ -48,9 +76,39 @@ Use a topic from the full bootstrap directly, for example
 `afs memory search tag:deploy --limit 3 --json` or
 `afs memory search domain:memory --limit 3 --json`. These selectors match
 whole labels without regard to case. Plain text matches instructions, outputs,
-domains and tags. Results use newest creation time first, with undated entries
-last. Check the source and evidence before relying on a previous conclusion.
+domains and tags. AFS ranks task matches by subject or label, then phrase,
+then all query words. Within a match tier it prefers project records over
+common records, then verified evidence, then recency. Undated records sort
+last within a tier. Check the source and evidence before relying on a previous conclusion.
 The first visible record for an ID takes precedence across compatibility roots.
+
+### Decisions and project summaries
+
+```sh
+afs memory record "Deployment route" --text "Use the staging workflow" --evidence "run-42" --path PROJECT
+afs memory record "Deployment route" --text "Use the reviewed workflow" --evidence "run-47" --verified --supersedes OLD_ID --path PROJECT
+afs memory coordination --path PROJECT
+afs memory coordination --path PROJECT --write
+afs memory search domain:coordination --json --path PROJECT
+```
+
+Recording appends to the project memory log. Verification is an explicit
+attestation by the writer. The CLI requires an evidence reference but cannot
+establish its truth. Supersession requires verification and an active ID in
+the same log. Search and the bootstrap manifest omit replaced, rejected and
+stale records. The original log remains available for audit.
+
+Coordination uses local message metadata and groups records by type, with a
+count and latest example ID per group. It reads the stored inventory,
+including archived and completed traffic. The default is a preview. Writing
+refreshes one project snapshot, `coordination.jsonl`, without copying message
+bodies. In central layouts supply a registered project path. Generated
+summaries are observations. They carry no verification claim.
+
+Run `python scripts/eval_harness.py` in the AFS environment to check a disposable
+5,855-message fixture. It measures three fresh CLI processes and checks a
+five-second ceiling, an 8 KiB brief budget, action visibility, ranking,
+supersession and summary counts. No live project is required.
 
 The `afs.session.bootstrap` MCP prompt also accepts `short=true` and
 `native_skills=true`. In a v2 context, supply the registered `project_path` to

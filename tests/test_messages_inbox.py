@@ -210,3 +210,65 @@ def test_archive_is_scoped_reversible_and_rejects_stale_preview(tmp_path: Path) 
     assert [row["id"] for row in bus.inbox("codex")] == [new.id]
     assert bus.archive_inbox("codex", restore=batch["batch"])["count"] == 2
     assert len(bus.inbox("codex")) == 3
+
+
+def test_categories_filter_before_limit_and_protect_routed_actions(tmp_path: Path) -> None:
+    bus = MessageBus(_context(tmp_path), scope_id="common")
+    old = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    ask = bus.send("peer", "request", {}, to="codex-task,cursor")
+    handoff = bus.send("peer", "handoff", {}, to="all")
+    direct = bus.send("peer", "status", {"ask": "review"}, to="codex,all")
+    for msg in (ask, handoff, direct):
+        bus._store().update_fields(msg.id, timestamp=old)
+    bus.ack(ask.id, "cursor", status="done")
+    bus.ack(ask.id, "codex", status="done")
+    assert bus.cleanup_stats(max_age_hours=1)["removed_count"] == 0
+    assert bus.inbox("codex-task", category="direct")[0]["id"] == ask.id
+    assert bus.inbox("codex", category="broadcast")[0]["id"] == handoff.id
+    assert bus.inbox("codex", category="direct")[0]["id"] == direct.id
+    assert bus.inbox("codex", mailbox="automatic") == []
+    assert bus.inbox("codex", category="inherited", include_done=True)[0]["id"] == ask.id
+    assert bus.inbox("codex", category="broadcast", include_broadcasts=False) == []
+    for _ in range(7):
+        bus.send("peer", "status", {}, to="all")
+    page = bus.inbox("codex", include_total=True, limit=2, prioritize=True)
+    assert {row["id"] for row in page} == {handoff.id, direct.id}
+    assert page[0]["total"] == 9
+
+
+def test_automatic_archive_is_recoverable_without_ack(tmp_path: Path) -> None:
+    bus = MessageBus(_context(tmp_path), scope_id="common")
+    old = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    for kind in ("status", "info", "claim", "release", "custom", "blocker"):
+        msg = bus.send("peer", kind, {}, to="codex-task")
+        bus._store().update_fields(msg.id, timestamp=old)
+    assert len(bus.inbox("codex")) == 5
+    archived = bus.inbox("codex", category="inherited", mailbox="automatic")
+    assert [(row["type"], row["state"]) for row in archived] == [("status", "unread")]
+    assert len(bus.inbox("codex", include_done=True)) == 6
+    assert bus.inbox("codex", mailbox="archived") == []
+    assert bus.archive_inbox("codex")["count"] == 5
+    assert not bus.acks(archived[0]["id"])
+    assert len(bus.inbox("codex-task")) == 6
+    bus.ack(archived[0]["id"], "codex-task")
+    assert len(bus.inbox("codex-task")) == 5
+
+
+def test_timestamp_order_handles_compact_imports(tmp_path: Path) -> None:
+    bus = MessageBus(_context(tmp_path), scope_id="common")
+    for stamp in ("20261114T17:35:33+00:00", "2026-12-01T10:00:00Z"):
+        msg = bus.send("peer", "request", {}, to="codex")
+        bus._store().update_fields(msg.id, timestamp=stamp)
+    for total in (True, False):
+        assert bus.inbox("codex", limit=1, include_total=total)[0]["id"] == msg.id
+    assert bus._store().coordination_counts("common", legacy=False)[0]["sample"] == msg.id
+
+
+@pytest.mark.parametrize("kind", ["task", "review_request", "custody-request", "justin-ask", "handoff"])
+def test_open_action_survives_broadcast_expiry_and_cleanup(tmp_path: Path, kind: str) -> None:
+    bus = MessageBus(_context(tmp_path), scope_id="common")
+    msg = bus.send("peer", kind, {})
+    bus._store().update_fields(msg.id, expires_at="2001-01-01T00:00:00Z")
+    assert bus.cleanup_stats(max_age_hours=0)["removed_count"] == 0
+    assert bus.inbox("codex") == []
+    assert bus.inbox("codex", mailbox="expired")[0]["id"] == msg.id

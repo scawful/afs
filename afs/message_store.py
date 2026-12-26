@@ -34,6 +34,46 @@ ACK_STATUSES = frozenset({"read", "done"})
 _BROADCAST_TOKENS = frozenset({"all", "*", "everyone"})
 _RECIPIENT_SEPARATORS = re.compile(r"[,/;]+")
 
+# Only known informational types can age out of the active inbox. Keep
+# replies, explicit action fields and unknown types visible by default.
+_ROUTINE_DAYS = {"status": 7, "info": 14, "claim": 30, "release": 30}
+_AGE_SQL = "CASE lower(trim(msg_type)) " + " ".join(
+    f"WHEN '{kind}' THEN {days}" for kind, days in _ROUTINE_DAYS.items()
+) + " END"
+_ACTION_SQL = """(
+    lower(trim(msg_type)) IN ('ask','task','blocker','urgent','action','question','assignment')
+    OR lower(msg_type) LIKE '%request%'
+    OR lower(msg_type) LIKE '%handoff%'
+    OR lower(replace(trim(msg_type),'_','-')) LIKE '%-ask'
+    OR CASE WHEN json_valid(payload_json) THEN (
+        json_type(payload_json,'$.ask') IS NOT NULL
+        OR json_type(payload_json,'$.request') IS NOT NULL
+        OR json_type(payload_json,'$.handoff') IS NOT NULL
+        OR json_type(payload_json,'$.blocker') IS NOT NULL
+        OR json_type(payload_json,'$.action_required') IS NOT NULL
+        OR json_type(payload_json,'$.urgent') IS NOT NULL
+        OR coalesce(lower(json_extract(payload_json,'$.priority')) IN ('urgent','critical','p0'),0)
+    ) ELSE 1 END
+)"""
+# Some imported timestamps have YYYYMMDD dates. Normalize without rewriting history.
+_STAMP_SQL = """CASE WHEN substr(timestamp,9,1)='T' THEN
+    substr(timestamp,1,4)||'-'||substr(timestamp,5,2)||'-'||substr(timestamp,7)
+    ELSE timestamp END"""
+_AUTO_SQL = f"""CASE WHEN reply_to IS NULL AND ({_AGE_SQL}) IS NOT NULL
+    AND julianday({_STAMP_SQL}) <= julianday(?) - ({_AGE_SQL})
+    THEN NOT {_ACTION_SQL} AND (
+        NOT EXISTS (SELECT 1 FROM message_recipients WHERE message_id=messages.id AND token=?)
+        OR EXISTS (SELECT 1 FROM message_acks WHERE message_id=messages.id AND by_norm=?)
+    ) ELSE 0 END"""
+
+
+def delivery_category(to: str | None, recipient: str) -> str:
+    tokens = {normalize_agent_name(raw) for raw in _RECIPIENT_SEPARATORS.split(to or "")}
+    if recipient in tokens:
+        return "direct"
+    return "broadcast" if to is None or tokens & _BROADCAST_TOKENS else "inherited"
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -332,6 +372,9 @@ class MessageStore:
         include_broadcasts: bool = True,
         exclude_done_for: str | None = None,
         include_total: bool = False,
+        category: str | None = None,
+        mailbox: str = "active",
+        prioritize: bool = False,
         limit: int = 0,
     ) -> list[dict[str, Any]]:
         if scope_ids is not None and not scope_ids and not include_unscoped:
@@ -356,8 +399,29 @@ class MessageStore:
                 include_broadcasts=include_broadcasts,
                 exclude_done_for=exclude_done_for,
                 include_total=include_total,
+                category=category,
+                mailbox=mailbox,
+                prioritize=prioritize,
                 limit=limit,
             )
+
+    def coordination_counts(self, scope: str, *, legacy: bool) -> list[dict[str, Any]]:
+        readonly = self._connect_readonly()
+        if readonly is None:
+            return []
+        with closing(readonly) as connection:
+            rows = connection.execute(f"""
+                WITH ranked AS (
+                    SELECT msg_type AS kind, id AS sample, {_STAMP_SQL} AS latest,
+                           count(*) OVER (PARTITION BY msg_type) AS count,
+                           row_number() OVER (
+                               PARTITION BY msg_type ORDER BY julianday({_STAMP_SQL}) DESC, id DESC
+                           ) AS pos
+                    FROM messages WHERE scope_id=? OR (? AND scope_id='')
+                )
+                SELECT kind, sample, latest, count FROM ranked WHERE pos=1 ORDER BY count DESC, kind
+            """, (scope, legacy))
+            return [dict(row) for row in rows]
 
     def archive_inbox(
         self, recipient: str, *, apply: str | None = None, restore: str | None = None,
@@ -437,12 +501,34 @@ class MessageStore:
         include_broadcasts: bool = True,
         exclude_done_for: str | None = None,
         include_total: bool = False,
+        category: str | None = None,
+        mailbox: str = "active",
+        prioritize: bool = False,
         limit: int = 0,
         archive_batch: str | None = None,
         metadata_only: bool = False,
     ) -> list[dict[str, Any]]:
+        now = now_iso or _utcnow().isoformat()
+        # Expired requests are reviewable without replaying old instructions.
         clauses = ["(expires_at IS NULL OR expires_at > ?)"]
-        params: list[Any] = [now_iso or _utcnow().isoformat()]
+        if mailbox == "expired":
+            clauses = ["expires_at <= ?", _ACTION_SQL]
+        elif mailbox == "archived" or archive_batch is not None:
+            clauses = [f"(expires_at IS NULL OR expires_at > ? OR {_ACTION_SQL})"]
+        params: list[Any] = [now]
+        if mailbox not in {"active", "automatic", "archived", "expired"}:
+            raise ValueError("unknown inbox view")
+        if category is not None or not include_broadcasts:
+            direct = "EXISTS (SELECT 1 FROM message_recipients WHERE message_id=messages.id AND token=?)"
+            broadcast = """(broadcast=1 OR EXISTS (SELECT 1 FROM message_recipients
+                WHERE message_id=messages.id AND token IN ('all','*','everyone')))"""
+            if category is not None:
+                if category not in {"direct", "broadcast", "inherited"} or not recipient_norm:
+                    raise ValueError("invalid inbox category or recipient")
+                clauses.append(f"CASE WHEN {direct} THEN 'direct' WHEN {broadcast} THEN 'broadcast' ELSE 'inherited' END = ?")
+                params.extend((recipient_norm, category))
+            if not include_broadcasts:
+                clauses.append(f"NOT {broadcast}")
         if from_agent is not None:
             clauses.append("from_agent = ?")
             params.append(from_agent)
@@ -487,8 +573,6 @@ class MessageStore:
                 """
             )
             params.extend((recipient_norm, recipient_norm, family))
-        if not include_broadcasts:
-            clauses.append("to_raw IS NOT NULL")
         if exclude_from_norm:
             clauses.append("from_norm != ?")
             params.append(exclude_from_norm)
@@ -504,7 +588,10 @@ class MessageStore:
                 """
             )
             params.append(exclude_done_for)
-        if exclude_done_for or archive_batch is not None:
+        if mailbox == "automatic" or (exclude_done_for and mailbox == "active"):
+            clauses.append(_AUTO_SQL if mailbox == "automatic" else f"NOT ({_AUTO_SQL})")
+            params.extend((now, recipient_norm, recipient_norm))
+        if exclude_done_for or archive_batch is not None or mailbox != "active":
             has_archive = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_archives'"
             ).fetchone()
@@ -516,27 +603,33 @@ class MessageStore:
                     "WHERE by_norm=? AND batch=?)"
                 )
                 params.extend((recipient_norm, archive_batch))
+            elif mailbox == "archived":
+                if not has_archive:
+                    return []
+                clauses.append("messages.id IN (SELECT message_id FROM message_archives WHERE by_norm=?)")
+                params.append(recipient_norm)
             elif has_archive:
                 clauses.append(
                     "messages.id NOT IN (SELECT message_id FROM message_archives WHERE by_norm=?)"
                 )
-                params.append(exclude_done_for)
+                params.append(recipient_norm)
         where = " AND ".join(clauses)
         if metadata_only:
             return [dict(row) for row in connection.execute(
                 f"SELECT id, revision, msg_type FROM messages WHERE {where} ORDER BY id", params
             )]
         if include_total:
+            priority = f"{_ACTION_SQL} DESC," if prioritize else ""
             # Count and page the same snapshot. Keep large payloads out of
             # the window and sort, then fetch only the selected messages.
             sql = f"""
                 WITH page AS (
                     SELECT rowid AS rid, COUNT(*) OVER () AS total
                     FROM messages WHERE {where}
-                    ORDER BY timestamp DESC, id DESC LIMIT ?
+                    ORDER BY {priority} julianday({_STAMP_SQL}) DESC, timestamp DESC, id DESC LIMIT ?
                 )
                 SELECT m.*, page.total FROM page JOIN messages AS m ON m.rowid = page.rid
-                ORDER BY m.timestamp ASC, m.id ASC
+                ORDER BY julianday({_STAMP_SQL}), m.timestamp, m.id
             """
             params.append(limit if limit > 0 else -1)
         elif limit > 0:
@@ -544,14 +637,14 @@ class MessageStore:
                 SELECT * FROM (
                     SELECT * FROM messages
                     WHERE {where}
-                    ORDER BY timestamp DESC, id DESC
+                    ORDER BY julianday({_STAMP_SQL}) DESC, timestamp DESC, id DESC
                     LIMIT ?
                 )
-                ORDER BY timestamp ASC, id ASC
+                ORDER BY julianday({_STAMP_SQL}), timestamp, id
             """
             params.append(limit)
         else:
-            sql = f"SELECT * FROM messages WHERE {where} ORDER BY timestamp ASC, id ASC"
+            sql = f"SELECT * FROM messages WHERE {where} ORDER BY julianday({_STAMP_SQL}), timestamp, id"
         rows = connection.execute(sql, params).fetchall()
         if include_total:
             return [{**_row_to_dict(row), "total": row["total"]} for row in rows]
@@ -733,7 +826,11 @@ class MessageStore:
         else:
             conn_obj = self._connect()
         with closing(conn_obj) as connection:
-            rows = connection.execute("SELECT * FROM messages").fetchall()
+            if not dry_run:
+                connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                f"SELECT id, from_agent, timestamp, expires_at, to_raw, {_ACTION_SQL} AS actionable FROM messages"
+            ).fetchall()
             removed_count = 0
             remaining_count = 0
             expired_count = 0
@@ -748,7 +845,11 @@ class MessageStore:
                     {"removed": 0, "remaining": 0, "expired": 0, "aged_out": 0},
                 )
                 expired = bool(row["expires_at"]) and str(row["expires_at"]) <= now_iso
-                awaiting = row["to_raw"] is not None and not _has_done_ack(connection, row["id"])
+                awaiting = (row["to_raw"] is not None or row["actionable"]) and not _all_done(
+                    connection, row["id"], row["to_raw"]
+                )
+                if row["actionable"] and awaiting:
+                    expired = False
                 aged_out = str(row["timestamp"]) < cutoff_iso and not awaiting
                 if expired or aged_out:
                     delete_ids.append(str(row["id"]))
@@ -766,8 +867,7 @@ class MessageStore:
                     stamp = str(row["timestamp"])
                     if oldest_remaining is None or stamp < oldest_remaining:
                         oldest_remaining = stamp
-            if delete_ids and not dry_run:
-                connection.execute("BEGIN IMMEDIATE")
+            if not dry_run:
                 try:
                     has_archive = connection.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_archives'"
@@ -1333,12 +1433,15 @@ def _set_meta(connection: sqlite3.Connection, key: str, value: str) -> None:
     )
 
 
-def _has_done_ack(connection: sqlite3.Connection, message_id: str) -> bool:
-    row = connection.execute(
-        "SELECT 1 FROM message_acks WHERE message_id = ? AND status = 'done' LIMIT 1",
+def _all_done(connection: sqlite3.Connection, message_id: str, to: str | None) -> bool:
+    recipients = {normalize_agent_name(t) for t in _RECIPIENT_SEPARATORS.split(to or "")} - {""}
+    if not recipients or recipients & _BROADCAST_TOKENS:
+        return False
+    done = connection.execute(
+        "SELECT by_norm FROM message_acks WHERE message_id = ? AND status = 'done'",
         (message_id,),
-    ).fetchone()
-    return row is not None
+    )
+    return recipients.issubset(row[0] for row in done)
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:

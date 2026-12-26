@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any, TypedDict
 
 from ..codebase_explorer import (
     build_codebase_summary,
@@ -18,6 +19,14 @@ from ..models import ContextCategory, MountType
 from ..runtime_paths import default_workspace_root
 from ..scopes import ResolvedScope, resolve_scope, visible_scope_prefixes
 from ._utils import load_manager, parse_mount_type, resolve_context_paths
+
+
+class _RebuildOptions(TypedDict, total=False):
+    mount_types: list[MountType] | None
+    include_content: bool
+    max_file_size_bytes: int
+    max_content_chars: int
+    dry_run: bool
 
 
 def _mount_to_dict(mount) -> dict:
@@ -185,7 +194,7 @@ def context_overview_command(args: argparse.Namespace) -> int:
         print(f"context_project: {payload['context_project_name']}")
     print(f"valid: {str(payload['is_valid']).lower()}")
     print(f"total_mounts: {payload['total_mounts']}")
-    print(render_codebase_summary(payload["codebase"]))
+    print(render_codebase_summary(codebase))
     return 0
 
 
@@ -312,7 +321,7 @@ def context_discover_command(args: argparse.Namespace) -> int:
     )
     if not projects:
         if args.json:
-            payload = {"contexts": [], "stats": {"total_projects": 0, "total_mounts": 0}}
+            payload: dict[str, Any] = {"contexts": [], "stats": {"total_projects": 0, "total_mounts": 0}}
             print(json.dumps(payload, indent=2))
         else:
             print("(no contexts)")
@@ -838,7 +847,7 @@ def _maybe_refresh_context_index(
     )
     if not should_rebuild:
         return None
-    rebuild_kwargs = {
+    rebuild_kwargs: _RebuildOptions = {
         "mount_types": rebuild_mounts,
         "include_content": manager.config.context_index.include_content,
         "max_file_size_bytes": manager.config.context_index.max_file_size_bytes,
@@ -882,7 +891,8 @@ def context_query_command(args: argparse.Namespace) -> int:
             from ..memory_consolidation import search_memory
 
             results = search_memory(
-                context_path, query_text, config=manager.config, limit=args.limit
+                context_path, query_text, config=manager.config, limit=args.limit,
+                project_path=scoped.requester_path if scoped.project_id else None,
             )
             payload = {
                 "context_path": str(context_path),
@@ -964,7 +974,7 @@ def context_query_command(args: argparse.Namespace) -> int:
     rebuild_summary = None
     if should_rebuild:
         index = ContextSQLiteIndex(manager, context_path)
-        rebuild_kwargs = {
+        rebuild_kwargs: _RebuildOptions = {
             "mount_types": rebuild_mounts,
             "include_content": manager.config.context_index.include_content,
             "max_file_size_bytes": manager.config.context_index.max_file_size_bytes,
@@ -1066,7 +1076,7 @@ def context_index_rebuild_command(args: argparse.Namespace) -> int:
         include_content = False
 
     index = ContextSQLiteIndex(manager, context_path)
-    rebuild_kwargs = {
+    rebuild_kwargs: _RebuildOptions = {
         "mount_types": mount_types,
         "include_content": include_content,
         "max_file_size_bytes": args.max_file_size_bytes

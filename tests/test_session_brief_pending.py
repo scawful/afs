@@ -222,3 +222,15 @@ def test_brief_contributors_are_bounded_ordered_and_fail_open(tmp_path: Path) ->
 
     assert unregister_brief_contributor("broken") is True
     assert "broken" not in registered_brief_contributors()
+
+
+def test_expired_requests_are_counted_without_replaying_their_text(tmp_path: Path) -> None:
+    manager, context = _setup(tmp_path)
+    bus = MessageBus(context, scope_id="common")
+    msg = bus.send("peer", "request", {"text": "obsolete instruction"}, to="codex")
+    bus._store().update_fields(msg.id, expires_at="2001-01-01T00:00:00Z")
+    brief = build_session_bootstrap(manager, context, short=True, agent_name="codex")
+    assert brief["pending"]["messages"]["total"] == 0
+    assert brief["pending"]["messages"]["expired_actions"] == 1
+    assert "obsolete instruction" not in json.dumps(brief)
+    assert "--mailbox expired" in render_session_bootstrap(brief)

@@ -20,7 +20,7 @@ from .agent_scope import assert_mount_allowed
 from .config import load_config_model
 from .context_layout import LAYOUT_VERSION, detect_layout_version
 from .context_paths import resolve_mount_root
-from .message_store import MessageStore
+from .message_store import MessageStore, delivery_category
 from .models import MountType
 from .path_safety import assert_no_linklike_components
 
@@ -379,6 +379,9 @@ class HivemindBus:
         topic: str | None = None,
         include_done: bool = False,
         include_total: bool = False,
+        category: str | None = None,
+        mailbox: str = "active",
+        prioritize: bool = False,
         include_broadcasts: bool = True,
         since: datetime | None = None,
         limit: int = 50,
@@ -408,6 +411,9 @@ class HivemindBus:
             exclude_from_norm=me,
             exclude_done_for=None if include_done else me,
             include_total=include_total,
+            category=category,
+            mailbox=mailbox,
+            prioritize=prioritize,
             limit=limit,
             **self._scope_kwargs(),
         )
@@ -416,6 +422,7 @@ class HivemindBus:
             {
                 **self._load(row).to_dict(),
                 "state": states.get(str(row["id"]), "unread"),
+                "category": delivery_category(row.get("to"), me),
                 **({"total": row["total"]} if include_total else {}),
             }
             for row in rows

@@ -6,6 +6,7 @@ import heapq
 import json
 import logging
 import os
+import re
 import stat
 import uuid
 from collections import Counter
@@ -27,6 +28,7 @@ from .history import iter_history_events, resolve_history_root
 from .models import MountType
 from .path_safety import assert_no_linklike_components
 from .schema import AFSConfig
+from .scopes import resolve_scope, visible_mount_roots
 
 logger = logging.getLogger(__name__)
 
@@ -597,6 +599,9 @@ def _build_memory_entry(
         "output": "\n".join(output_lines).strip(),
         "domain": "memory",
         "source": "history.consolidation",
+        "verification": "observed",
+        "evidence": [key for event in events if (key := _event_id(event))],
+        "supersedes": [],
         "tags": ["afs", "history-consolidated", *sorted(type_counts.keys())],
         "created_at": datetime.now(timezone.utc).isoformat(),
         "_metadata": {
@@ -656,17 +661,13 @@ def _event_path_label(metadata: dict[str, Any]) -> str | None:
 
 
 def _collect_highlights(events: list[dict[str, Any]]) -> list[str]:
-    highlights: list[str] = []
-    for event in events:
-        highlight = _describe_event(event)
-        if not highlight:
-            continue
-        highlights.append(highlight)
-        if len(highlights) >= _MAX_HIGHLIGHTS:
-            break
-    remaining = len(events) - len(highlights)
-    if remaining > 0:
-        highlights.append(f"{remaining} additional events omitted from highlights")
+    counts = Counter(label for event in events if (label := _describe_event(event)))
+    highlights = [
+        f"{label} (×{count})" if count > 1 else label
+        for label, count in list(counts.items())[:_MAX_HIGHLIGHTS]
+    ]
+    if len(counts) > _MAX_HIGHLIGHTS:
+        highlights.append(f"{len(counts) - _MAX_HIGHLIGHTS} additional groups omitted")
     return highlights
 
 
@@ -678,6 +679,8 @@ def _describe_event(event: dict[str, Any]) -> str | None:
     if not isinstance(metadata, dict):
         metadata = {}
 
+    if event_type == "hivemind":
+        return f"mail {op} {metadata.get('msg_type', '')}".strip()
     if event_type == "fs":
         path = _event_path_label(metadata)
         if path:
@@ -965,42 +968,163 @@ def check_consolidation_gates(
     return GateResult(True, "all", "all gates passed")
 
 
+def _verified(entry: dict[str, Any]) -> bool:
+    evidence = entry.get("evidence")
+    return (
+        entry.get("verification") == "verified" and isinstance(evidence, list)
+        and any(isinstance(item, str) and item.strip() for item in evidence)
+    )
+
+
+def current_entries(paths: list[Path], *, context_root: Path | None) -> Iterator[dict[str, Any]]:
+    """Suppress replaced records only within the same file. Keep the append log intact."""
+    seen: set[str] = set()
+    for path in paths:
+        removed: set[str] = set()
+        for entry in iter_memory_entries([path], context_root=context_root):
+            links = entry.get("supersedes")
+            if _verified(entry) and isinstance(links, list):
+                removed.update(link for link in links if isinstance(link, str) and link != entry.get("id"))
+        for entry in iter_memory_entries([path], context_root=context_root):
+            key = str(entry.get("id") or json.dumps(entry, sort_keys=True))
+            if key in seen:
+                continue
+            seen.add(key)
+            if key in removed or entry.get("verification") in ("stale", "superseded", "rejected"):
+                continue
+            yield entry
+
+
+def _target_root(context: Path, config: AFSConfig, project_path: Path | None) -> tuple[Path, str]:
+    scope = resolve_scope(context, requester_path=project_path)
+    if scope.layout_version == LAYOUT_VERSION and not scope.project_id:
+        raise ValueError("a registered project path is required for project memory writes")
+    root = resolve_mount_root(context, MountType.MEMORY, config=config)
+    return visible_mount_roots(root, mount_type=MountType.MEMORY, scoped=scope)[0], scope.scope_id
+
+
+def record_memory(
+    context: Path, *, config: AFSConfig, project_path: Path | None, subject: str,
+    text: str, evidence: list[str], verified: bool, supersedes: list[str],
+) -> dict[str, Any]:
+    """Append a human/agent assertion, never promoting it without an explicit attestation."""
+    root, scope_id = _target_root(context, config, project_path)
+    path = root / config.memory_consolidation.entries_filename
+    if path.name == "coordination.jsonl":
+        raise ValueError("coordination.jsonl is reserved for snapshots")
+    evidence = [item.strip() for item in evidence if item.strip()]
+    if not subject.strip() or not text.strip() or not evidence:
+        raise ValueError("subject, text and source evidence are required")
+    if supersedes:
+        if not verified:
+            raise ValueError("only a verified record can supersede another")
+        active = {str(row.get("id")) for row in current_entries([path], context_root=root)}
+        if not set(supersedes) <= active:
+            raise ValueError("replacement requires active IDs in the same project")
+    entry = {
+        "id": uuid.uuid4().hex, "created_at": datetime.now(timezone.utc).isoformat(),
+        "source": "afs.memory.record", "scope_id": scope_id,
+        "instruction": subject, "output": text, "domain": "decision",
+        "evidence": evidence, "verification": "verified" if verified else "unverified",
+        "supersedes": supersedes,
+    }
+    _ensure_managed_directory(path.parent, context_root=root)
+    # A valid imported JSONL file can lack a trailing line break.
+    prefix = ""
+    if path.exists():
+        with _open_managed_text(path, context_root=root) as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size:
+                handle.buffer.seek(size - 1)
+                if handle.buffer.read(1) != b"\n":
+                    prefix = "\n"
+    _append_managed_text(path, prefix + json.dumps(entry) + "\n", context_root=root)
+    return entry
+
+
+def coordination_summary(
+    context: Path, *, config: AFSConfig, project_path: Path | None, write: bool
+) -> dict[str, Any]:
+    """One project snapshot from message metadata. No payloads or ack mutations."""
+    from .messages import MessageBus
+
+    root, scope_id = _target_root(context, config, project_path)
+    bus = MessageBus(context, scope_id=scope_id, config=config)
+    groups = bus._store().coordination_counts(scope_id, legacy=not _is_v2(context))
+    latest = max((str(row["latest"]) for row in groups), key=_parse_timestamp, default="")
+    entry = {
+        "id": f"coordination-{scope_id}", "scope_id": scope_id,
+        "instruction": "Project coordination summary", "domain": "coordination",
+        "source": "afs.messages", "verification": "observed", "supersedes": [],
+        "created_at": latest,
+        "output": ", ".join(f"{row['kind']} ×{row['count']}" for row in groups),
+        "evidence": [row["sample"] for row in groups], "groups": groups,
+    }
+    if write:
+        if Path(config.memory_consolidation.entries_filename).name == "coordination.jsonl":
+            raise ValueError("cannot replace the configured memory log")
+        _ensure_managed_directory(root, context_root=root)
+        target = root / "coordination.jsonl"
+        if target.exists():
+            previous = json.loads(_read_managed_text(target, context_root=root))
+            if not isinstance(previous, dict) or previous.get("id") != entry["id"] or previous.get("source") != "afs.messages":
+                raise ValueError("refusing to replace unrelated coordination data")
+            if previous == entry:
+                return entry
+        _write_managed_text(target, json.dumps(entry) + "\n", context_root=root)
+    return entry
+
+
 def search_memory(
-    context_root: Path,
-    query: str,
-    *,
-    config: AFSConfig | None = None,
-    limit: int = 10,
+    context_root: Path, query: str, *, config: AFSConfig | None = None,
+    limit: int = 10, project_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Return the newest keyword matches across visible memory entries."""
+    """Rank visible active matches by task fit, project, evidence and recency."""
+    if limit <= 0 or not query.strip():
+        return []
     config = config or load_config_model()
     context_root = context_root.expanduser().resolve()
-    consolidation_cfg = config.memory_consolidation
-    managed_boundary = context_root if _is_v2(context_root) else None
-    memory_roots = _readable_memory_roots(context_root, config=config)
+    scope = resolve_scope(context_root, requester_path=project_path)
+    boundary = context_root if scope.layout_version == LAYOUT_VERSION else None
+    roots = list(_readable_memory_roots(context_root, config=config))
+    if scope.project_id:
+        mount = resolve_mount_root(context_root, MountType.MEMORY, config=config)
+        roots.insert(0, visible_mount_roots(mount, mount_type=MountType.MEMORY, scoped=scope)[0])
+    query = query.strip().casefold()
+    terms = set(re.findall(r"\w+", query))
 
-    if limit <= 0:
-        return []
-    paths = [root / consolidation_cfg.entries_filename for root in memory_roots]
-    query_lower = query.casefold()
+    def candidates() -> Iterator[tuple[tuple[int, int, int, datetime], dict[str, Any]]]:
+        seen: set[str] = set()
+        for index, root in enumerate(roots):
+            paths = [root / config.memory_consolidation.entries_filename, root / "coordination.jsonl"]
+            for entry in current_entries(paths, context_root=boundary):
+                key = str(entry.get("id") or json.dumps(entry, sort_keys=True))
+                if key in seen:
+                    continue
+                seen.add(key)
+                tags = entry.get("tags")
+                labels = [tag.strip().casefold() for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+                domain = str(entry.get("domain") or "").strip().casefold()
+                title = str(entry.get("instruction", "")).casefold()
+                body = str(entry.get("output", "")).casefold()
+                full = " ".join([title, body, domain, *labels])
+                if query.startswith(("tag:", "domain:")):
+                    if query not in [f"domain:{domain}", *(f"tag:{tag}" for tag in labels)]:
+                        continue
+                    fit = 3
+                elif query in labels or query == domain or query in title:
+                    fit = 3
+                elif query in full:
+                    fit = 2
+                elif terms and terms <= set(re.findall(r"\w+", full)):
+                    fit = 1
+                else:
+                    continue
+                rank = (fit, int(bool(scope.project_id) and index == 0), int(_verified(entry)),
+                        _parse_timestamp(str(entry.get("created_at", ""))))
+                yield rank, entry
 
-    def matches(entry: dict[str, Any]) -> bool:
-        tags = entry.get("tags")
-        labels = [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
-        # Bootstrap emits these exact names as pointers into durable memory.
-        if query_lower.startswith("tag:"):
-            return any(f"tag:{tag.strip().casefold()}" == query_lower for tag in labels)
-        if query_lower.startswith("domain:"):
-            domain = entry.get("domain")
-            return isinstance(domain, str) and f"domain:{domain.strip().casefold()}" == query_lower
-        fields = [str(entry.get(key, "")) for key in ("instruction", "output", "domain")]
-        return query_lower in " ".join([*fields, *labels]).casefold()
-
-    return heapq.nlargest(
-        limit,
-        (entry for entry in iter_memory_entries(paths, context_root=managed_boundary) if matches(entry)),
-        key=lambda entry: _parse_timestamp(str(entry.get("created_at", ""))),
-    )
+    return [entry for _, entry in heapq.nlargest(limit, candidates(), key=lambda item: item[0])]
 
 
 def iter_memory_entries(
