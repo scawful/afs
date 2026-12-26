@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import os
 import stat
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from .config import load_config_model
 from .context_layout import (
@@ -109,9 +111,12 @@ def _ensure_managed_directory(path: Path, *, context_root: Path | None) -> Path:
     )
 
 
-def _read_managed_text(path: Path, *, context_root: Path | None) -> str:
+@contextmanager
+def _open_managed_text(path: Path, *, context_root: Path | None) -> Iterator[TextIO]:
     if context_root is None:
-        return path.read_text(encoding="utf-8")
+        with path.open(encoding="utf-8") as handle:
+            yield handle
+        return
     path = _validate_managed_path(
         path,
         context_root=context_root,
@@ -123,6 +128,11 @@ def _read_managed_text(path: Path, *, context_root: Path | None) -> str:
         opened = os.fstat(handle.fileno())
         if not stat.S_ISREG(opened.st_mode):
             raise ValueError(f"managed memory path is not a safe regular file: {path}")
+        yield handle
+
+
+def _read_managed_text(path: Path, *, context_root: Path | None) -> str:
+    with _open_managed_text(path, context_root=context_root) as handle:
         return handle.read()
 
 
@@ -510,7 +520,7 @@ def _parse_timestamp(timestamp: str) -> datetime:
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
-    except ValueError:
+    except (ValueError, OverflowError):
         return datetime.min.replace(tzinfo=timezone.utc)
 
 
@@ -741,33 +751,8 @@ def memory_status(
         config=config,
     )
 
-    entries_count = 0
-    seen_entry_ids: set[str] = set()
-    for source_root in memory_roots:
-        source_path = source_root / consolidation_cfg.entries_filename
-        try:
-            raw_entries = _read_managed_text(
-                source_path,
-                context_root=managed_boundary,
-            ).splitlines()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            if managed_boundary is not None:
-                raise
-            continue
-        for line in raw_entries:
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                entry = None
-            entry_id = entry.get("id") if isinstance(entry, dict) else None
-            identity = str(entry_id) if entry_id else line
-            if identity not in seen_entry_ids:
-                seen_entry_ids.add(identity)
-                entries_count += 1
+    paths = [root / consolidation_cfg.entries_filename for root in memory_roots]
+    entries_count = sum(1 for _ in iter_memory_entries(paths, context_root=managed_boundary))
 
     cursor = _load_cursor(checkpoint_read_path, context_root=managed_boundary)
     cursor_age_seconds: float | None = None
@@ -987,59 +972,62 @@ def search_memory(
     config: AFSConfig | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Keyword search across memory entries in entries.jsonl."""
+    """Return the newest keyword matches across visible memory entries."""
     config = config or load_config_model()
     context_root = context_root.expanduser().resolve()
     consolidation_cfg = config.memory_consolidation
     managed_boundary = context_root if _is_v2(context_root) else None
     memory_roots = _readable_memory_roots(context_root, config=config)
 
-    query_lower = query.lower()
-    results: list[dict[str, Any]] = []
-    seen_entries: set[tuple[str, str]] = set()
-    for memory_root in memory_roots:
-        entries_path = memory_root / consolidation_cfg.entries_filename
+    if limit <= 0:
+        return []
+    paths = [root / consolidation_cfg.entries_filename for root in memory_roots]
+    query_lower = query.casefold()
+
+    def matches(entry: dict[str, Any]) -> bool:
+        tags = entry.get("tags")
+        labels = [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+        # Bootstrap emits these exact names as pointers into durable memory.
+        if query_lower.startswith("tag:"):
+            return any(f"tag:{tag.strip().casefold()}" == query_lower for tag in labels)
+        if query_lower.startswith("domain:"):
+            domain = entry.get("domain")
+            return isinstance(domain, str) and f"domain:{domain.strip().casefold()}" == query_lower
+        fields = [str(entry.get(key, "")) for key in ("instruction", "output", "domain")]
+        return query_lower in " ".join([*fields, *labels]).casefold()
+
+    return heapq.nlargest(
+        limit,
+        (entry for entry in iter_memory_entries(paths, context_root=managed_boundary) if matches(entry)),
+        key=lambda entry: _parse_timestamp(str(entry.get("created_at", ""))),
+    )
+
+
+def iter_memory_entries(
+    paths: list[Path], *, context_root: Path | None
+) -> Iterator[dict[str, Any]]:
+    """Stream valid records, giving the first visible copy of each ID precedence."""
+    seen: set[tuple[str, str]] = set()
+    for path in paths:
         try:
-            lines = _read_managed_text(
-                entries_path,
-                context_root=managed_boundary,
-            ).splitlines()
+            with _open_managed_text(path, context_root=context_root) as handle:
+                for line in handle:
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_id = entry.get("id")
+                    identity = (
+                        ("id", str(entry_id)) if entry_id
+                        else ("record", json.dumps(entry, sort_keys=True, separators=(",", ":")))
+                    )
+                    if identity not in seen:
+                        seen.add(identity)
+                        yield entry
         except FileNotFoundError:
             continue
         except OSError:
-            if managed_boundary is not None:
+            if context_root is not None:
                 raise
-            continue
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(entry, dict):
-                continue
-            entry_id = str(entry.get("id", ""))
-            identity = (
-                ("id", entry_id)
-                if entry_id
-                else (
-                    "record",
-                    json.dumps(entry, sort_keys=True, separators=(",", ":")),
-                )
-            )
-            if identity in seen_entries:
-                continue
-            seen_entries.add(identity)
-            searchable = " ".join([
-                str(entry.get("instruction", "")),
-                str(entry.get("output", "")),
-                " ".join(str(t) for t in entry.get("tags", []) if isinstance(t, str)),
-            ]).lower()
-            if query_lower in searchable:
-                results.append(entry)
-                if len(results) >= limit:
-                    return results
-
-    return results

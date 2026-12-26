@@ -73,6 +73,8 @@ def test_search_memory_finds_matching_entries(memory_context):
     ids = [r["id"] for r in results]
     assert "e1" in ids
     assert "e3" in ids
+    assert len(search_memory(memory_context, "tag:context")) == 2
+    assert not search_memory(memory_context, "tag:con")
 
 
 def test_search_memory_empty_returns_empty(memory_context):
@@ -104,3 +106,30 @@ def test_auto_consolidation_skipped_when_fresh(memory_context):
     # File was just written so mtime is fresh
     status = memory_status(memory_context)
     assert status["stale"] is False
+
+
+def test_search_ranks_before_limit_and_manifest_counts_only_valid_records(memory_context):
+    from afs.manager import AFSManager
+    from afs.schema import AFSConfig, GeneralConfig
+    from afs.session_bootstrap import _collect_memory
+
+    config = AFSConfig(general=GeneralConfig(context_root=memory_context))
+    _write_entries(memory_context, [
+        {"id": "old", "domain": "routing", "created_at": "2026-12-25T08:00:00+08:00"},
+        {"id": "new", "domain": "routing", "created_at": "2026-12-25T02:00:00Z", "tags": None},
+        {"id": "new", "domain": "duplicate"},
+        {"id": "unknown", "domain": "routing", "created_at": "invalid"},
+        None,
+    ])
+    with (memory_context / "memory" / "entries.jsonl").open("a") as stream:
+        stream.write("{broken\n")
+    assert [r["id"] for r in search_memory(memory_context, "Routing", config=config, limit=1)] == ["new"]
+    assert search_memory(memory_context, "routing", config=config, limit=0) == []
+    assert search_memory(memory_context, "duplicate", config=config) == []
+    memory = _collect_memory(AFSManager(config=config), memory_context)
+    assert memory["entries_count"] == memory["status"]["entries_count"] == 3
+    topic = memory["memory_manifest"][0]["topic"]
+    assert search_memory(memory_context, topic, config=config, limit=1)[0]["id"] == "new"
+    assert memory["memory_manifest"] == [
+        {"topic": "domain:routing", "entry_count": 3, "latest": "2026-12-25T02:00:00Z"}
+    ]

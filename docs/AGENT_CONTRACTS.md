@@ -26,6 +26,32 @@ Pending messages and handoffs appear only for a named agent: pass
 as `reviewer` also receives mail sent to `reviewer-<id>`, so a role keeps its
 mail across sessions. Without a name, `pending` carries a hint instead.
 
+The brief labels messages with their type and destination and shows the last
+modification time of each working note. That time records a file change, not
+verification of its contents. Check the source before acting on old notes.
+
+### Inbox recovery
+
+Run `afs messages archive --to NAME --path PROJECT` to preview the open
+selection. Review the count and types. Repeat with `--apply SELECTION` using
+the returned fingerprint. A change to the selected IDs or revisions invalidates
+the preview. Save the returned batch ID. Use the same recipient and path with
+`--restore BATCH` to reopen surviving messages. Normal expiry, retention and
+done acknowledgments still apply. Archiving only changes this recipient's view.
+It leaves the underlying messages, other inboxes and completion records intact.
+`afs messages list --to NAME --include-done` includes archived records as well.
+Older builds that predate archive support may still display them.
+
+### Memory retrieval
+
+Use a topic from the full bootstrap directly, for example
+`afs memory search tag:deploy --limit 3 --json` or
+`afs memory search domain:memory --limit 3 --json`. These selectors match
+whole labels without regard to case. Plain text matches instructions, outputs,
+domains and tags. Results use newest creation time first, with undated entries
+last. Check the source and evidence before relying on a previous conclusion.
+The first visible record for an ID takes precedence across compatibility roots.
+
 The `afs.session.bootstrap` MCP prompt also accepts `short=true` and
 `native_skills=true`. In a v2 context, supply the registered `project_path` to
 select that project; omitted project scope follows the existing common-scope

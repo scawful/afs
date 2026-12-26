@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from collections.abc import Callable, Sequence
@@ -256,9 +257,11 @@ def _read_note(path: Path) -> dict[str, Any]:
     so the brief never ends mid-item, and the marker says how much is missing.
     """
     with path.open(encoding="utf-8", errors="replace") as stream:
+        modified = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, timezone.utc)
+        source = {"path": str(path), "modified_at": modified.isoformat(timespec="seconds")}
         text = stream.read(NOTE_READ_LIMIT + 1)
     if len(text) <= NOTE_CHARS:
-        return {"path": str(path), "text": text, "truncated": False}
+        return {**source, "text": text, "truncated": False}
     cut = text.rfind("\n", 0, NOTE_CHARS + 1)
     if cut < NOTE_CHARS // 2:
         cut = NOTE_CHARS
@@ -267,7 +270,7 @@ def _read_note(path: Path) -> dict[str, Any]:
     amount = f"{more}+" if len(text) > NOTE_READ_LIMIT else str(more)
     marker = f"[truncated: {amount} more chars, see {path}]"
     return {
-        "path": str(path),
+        **source,
         "text": f"{shown}\n{marker}",
         "truncated": True,
         "more_chars": more,
@@ -294,6 +297,8 @@ def _pending_messages(
                 "id": entry["id"],
                 "from": entry["from"],
                 "to": entry.get("to"),
+                "type": entry["type"],
+                "timestamp": entry["timestamp"],
                 "state": entry["state"],
                 "summary": message_summary(entry.get("payload"), width=160),
             }
@@ -501,7 +506,11 @@ def render_session_brief(summary: dict[str, Any]) -> str:
     if messages.get("total"):
         lines.extend(["", f"Messages for {agent} ({messages['total']}):"])
         for item in messages["items"]:
-            lines.append(f"- {item['id']} [{item['state']}] {item['from']}: {item['summary']}")
+            target = _clip(item.get("to") or "broadcast", 64)
+            kind = _clip(item.get("type") or "message", 32)
+            lines.append(
+                f"- {item['id']} [{item['state']}] {kind} {item['from']} -> {target}: {item['summary']}"
+            )
     handoffs = pending.get("handoffs") or {}
     if handoffs.get("total"):
         lines.extend(["", f"Handoffs for {agent} ({handoffs['total']}):"])
@@ -521,7 +530,9 @@ def render_session_brief(summary: dict[str, Any]) -> str:
             lines.extend(["", f"{title}:"])
             lines.extend(f"- {line}" for line in section_lines)
     for note in summary["notes"]:
-        lines.extend(["", note["path"], note["text"]])
+        modified = note.get("modified_at")
+        label = f"{note['path']} (modified {modified})" if modified else note["path"]
+        lines.extend(["", label, note["text"]])
     if pending.get("hint"):
         lines.extend(["", pending["hint"]])
     lines.extend(["", "Skill roots:", *summary["skills"]["roots"], "", summary["guidance"]])

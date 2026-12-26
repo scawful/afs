@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shlex
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1699,28 +1700,16 @@ def _collect_memory(
     summary_dirs = [
         root / manager.config.memory_consolidation.summary_dir_name for root in roots
     ]
-    entries_count = 0
-    entries: list[dict[str, Any]] = []
-    for root, entries_path in zip(roots, entries_paths, strict=True):
-        if _safe_scoped_candidate(entries_path, root=root, scoped=scope) is None:
-            continue
-        if not entries_path.exists():
-            continue
-        try:
-            for line in entries_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                entries_count += 1
-                try:
-                    entries.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-        except OSError:
-            continue
+    from .memory_consolidation import iter_memory_entries
 
-    # Build memory manifest: unique topics from tags/domains, most recent first
-    manifest = _build_memory_manifest(entries)
+    safe_paths = [
+        path for root, path in zip(roots, entries_paths, strict=True)
+        if _safe_scoped_candidate(path, root=root, scoped=scope) is not None
+    ]
+    entries = iter_memory_entries(
+        safe_paths, context_root=context_path if scope.layout_version == LAYOUT_VERSION else None
+    )
+    entries_count, manifest = _build_memory_manifest(entries)
 
     latest_markdown_path = None
     latest_markdown_excerpt = ""
@@ -1762,7 +1751,9 @@ def _collect_memory(
 _MAX_MANIFEST_TOPICS = 20
 
 
-def _build_memory_manifest(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _build_memory_manifest(
+    entries: Iterable[dict[str, Any]],
+) -> tuple[int, list[dict[str, Any]]]:
     """Build a manifest of memory topics from entries, most recent first.
 
     Scans entries for unique tags and domains, returning up to
@@ -1772,7 +1763,11 @@ def _build_memory_manifest(entries: list[dict[str, Any]]) -> list[dict[str, Any]
     """
     topic_stats: dict[str, dict[str, Any]] = {}
 
+    from .memory_consolidation import _parse_timestamp
+
+    count = 0
     for entry in entries:
+        count += 1
         created_at = entry.get("created_at", "")
         domain = entry.get("domain")
         tags = entry.get("tags", [])
@@ -1792,16 +1787,16 @@ def _build_memory_manifest(entries: list[dict[str, Any]]) -> list[dict[str, Any]
             if key not in topic_stats:
                 topic_stats[key] = {"topic": key, "entry_count": 0, "latest": ""}
             topic_stats[key]["entry_count"] += 1
-            if isinstance(created_at, str) and created_at > topic_stats[key]["latest"]:
+            if isinstance(created_at, str) and _parse_timestamp(created_at) > _parse_timestamp(topic_stats[key]["latest"]):
                 topic_stats[key]["latest"] = created_at
 
     # Sort by latest timestamp descending, then by entry count descending
     sorted_topics = sorted(
         topic_stats.values(),
-        key=lambda t: (t["latest"], t["entry_count"]),
+        key=lambda t: (_parse_timestamp(t["latest"]), t["entry_count"]),
         reverse=True,
     )
-    return sorted_topics[:_MAX_MANIFEST_TOPICS]
+    return count, sorted_topics[:_MAX_MANIFEST_TOPICS]
 
 
 def _collect_agent_reports(

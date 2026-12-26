@@ -74,7 +74,7 @@ def test_brief_lists_messages_handoffs_inbox_board_and_lease(tmp_path: Path) -> 
 
     rendered = render_session_bootstrap(result)
     assert "Goal: Ship 1.0" in rendered
-    assert "please review #300" in rendered
+    assert "request codex -> cursor: please review #300" in rendered
     assert "Take over CI" in rendered
 
 
@@ -167,6 +167,7 @@ def test_brief_marks_truncated_notes_with_remaining_chars(tmp_path: Path) -> Non
     assert shown.endswith("x")  # cut on a line break, not mid-item
     assert len(shown) + note["more_chars"] == len(deferred.read_text(encoding="utf-8"))
     assert marker in render_session_bootstrap(result)
+    assert f"modified {note['modified_at']}" in render_session_bootstrap(result)
 
 
 def test_brief_contributors_are_bounded_ordered_and_fail_open(tmp_path: Path) -> None:
