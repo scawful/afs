@@ -421,6 +421,16 @@ class HivemindBus:
             for row in rows
         ]
 
+    def archive_inbox(
+        self, recipient: str, *, apply: str | None = None, restore: str | None = None
+    ) -> dict[str, Any]:
+        """Archive only this agent's view, preserving delivery and ack history."""
+        store = self._store()
+        store.ensure_imported()
+        return store.archive_inbox(
+            normalize_agent_name(recipient), apply=apply, restore=restore, **self._scope_kwargs()
+        )
+
     def _scope_kwargs(self) -> dict[str, Any]:
         allowed = getattr(self, "allowed_scope_ids", None)
         if allowed is None:

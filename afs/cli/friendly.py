@@ -867,6 +867,18 @@ def _message_bus(args: argparse.Namespace) -> MessageBus:
     )
 
 
+def messages_archive_command(args: argparse.Namespace) -> int:
+    try:
+        result = _message_bus(args).archive_inbox(
+            args.to, apply=args.apply, restore=args.restore
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def messages_list_command(args: argparse.Namespace) -> int:
     bus = _message_bus(args)
     recipient = getattr(args, "to", None)
@@ -1391,6 +1403,16 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
             help="Include unscoped compatibility records.",
         )
 
+    archive = message_commands.add_parser(
+        "archive", help="Preview a recipient's open inbox or archive a reviewed selection."
+    )
+    add_message_context(archive)
+    archive.add_argument("--to", required=True)
+    operation = archive.add_mutually_exclusive_group()
+    operation.add_argument("--apply", metavar="SELECTION", help="Apply the preview fingerprint.")
+    operation.add_argument("--restore", metavar="BATCH", help="Reopen a batch for this recipient.")
+    archive.set_defaults(func=messages_archive_command)
+
     listing = message_commands.add_parser("list", help="List visible messages.")
     add_message_context(listing)
     listing.add_argument("--agent", help="Filter by sender.")
@@ -1400,7 +1422,7 @@ def register_parsers(subparsers: argparse._SubParsersAction) -> None:
         "with read/done state.",
     )
     listing.add_argument(
-        "--include-done", action="store_true", help="With --to, also show messages marked done."
+        "--include-done", action="store_true", help="With --to, also show done and archived messages."
     )
     listing.add_argument("--type")
     listing.add_argument("--topic")

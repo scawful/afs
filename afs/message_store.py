@@ -12,9 +12,12 @@ once. New messages are not written back out as JSON.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
+import uuid
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -356,6 +359,66 @@ class MessageStore:
                 limit=limit,
             )
 
+    def archive_inbox(
+        self, recipient: str, *, apply: str | None = None, restore: str | None = None,
+        **scope: Any,
+    ) -> dict[str, Any]:
+        """Preview, archive a reviewed selection, or restore a batch for one recipient."""
+        if not recipient or (apply is not None and restore is not None):
+            raise ValueError("provide a recipient and at most one archive operation")
+        writing = apply is not None or restore is not None
+        connection = self._connect() if writing else self._connect_readonly()
+        if connection is None:
+            return {"recipient": recipient, "count": 0}
+        with closing(connection):
+            # Closing rolls back on any exception, including a stale preview.
+            connection.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
+            rows = self._query_on(
+                connection, recipient_norm=recipient, exclude_from_norm=recipient,
+                exclude_done_for=None if restore is not None else recipient,
+                archive_batch=restore, metadata_only=True, **scope,
+            )
+            ids = [row["id"] for row in rows]
+            result: dict[str, Any] = {
+                "recipient": recipient, "count": len(ids),
+                "types": dict(Counter(row["msg_type"] for row in rows)),
+            }
+            if restore is not None:
+                if not ids:
+                    raise ValueError("no visible messages in that archive batch")
+                connection.executemany(
+                    "DELETE FROM message_archives WHERE by_norm=? AND batch=? AND message_id=?",
+                    ((recipient, restore, mid) for mid in ids),
+                )
+                result["restored"] = restore
+            else:
+                selection = json.dumps([str(self.path), recipient, rows], sort_keys=True)
+                digest = hashlib.sha256(selection.encode()).hexdigest()
+                result["selection"] = digest
+                if apply is not None:
+                    if apply != digest or not ids:
+                        raise ValueError("empty or changed inbox, preview again")
+                    # Optional local view. Older stores stay readable without a migration.
+                    connection.execute("""
+                        CREATE TABLE IF NOT EXISTS message_archives (
+                            by_norm TEXT NOT NULL, message_id TEXT NOT NULL,
+                            batch TEXT NOT NULL, archived_at TEXT NOT NULL,
+                            PRIMARY KEY (by_norm, message_id)
+                        )
+                    """)
+                    connection.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_archives_message ON message_archives(message_id)"
+                    )
+                    batch = uuid.uuid4().hex
+                    now = _utcnow().isoformat()
+                    connection.executemany(
+                        "INSERT INTO message_archives VALUES (?, ?, ?, ?)",
+                        ((recipient, mid, batch, now) for mid in ids),
+                    )
+                    result["batch"] = batch
+            connection.execute("COMMIT")
+            return result
+
     def _query_on(
         self,
         connection: sqlite3.Connection,
@@ -375,6 +438,8 @@ class MessageStore:
         exclude_done_for: str | None = None,
         include_total: bool = False,
         limit: int = 0,
+        archive_batch: str | None = None,
+        metadata_only: bool = False,
     ) -> list[dict[str, Any]]:
         clauses = ["(expires_at IS NULL OR expires_at > ?)"]
         params: list[Any] = [now_iso or _utcnow().isoformat()]
@@ -439,7 +504,28 @@ class MessageStore:
                 """
             )
             params.append(exclude_done_for)
+        if exclude_done_for or archive_batch is not None:
+            has_archive = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_archives'"
+            ).fetchone()
+            if archive_batch is not None:
+                if not has_archive:
+                    return []
+                clauses.append(
+                    "messages.id IN (SELECT message_id FROM message_archives "
+                    "WHERE by_norm=? AND batch=?)"
+                )
+                params.extend((recipient_norm, archive_batch))
+            elif has_archive:
+                clauses.append(
+                    "messages.id NOT IN (SELECT message_id FROM message_archives WHERE by_norm=?)"
+                )
+                params.append(exclude_done_for)
         where = " AND ".join(clauses)
+        if metadata_only:
+            return [dict(row) for row in connection.execute(
+                f"SELECT id, revision, msg_type FROM messages WHERE {where} ORDER BY id", params
+            )]
         if include_total:
             # Count and page the same snapshot. Keep large payloads out of
             # the window and sort, then fetch only the selected messages.
@@ -683,7 +769,12 @@ class MessageStore:
             if delete_ids and not dry_run:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
+                    has_archive = connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_archives'"
+                    ).fetchone()
                     for message_id in delete_ids:
+                        if has_archive:
+                            connection.execute("DELETE FROM message_archives WHERE message_id=?", (message_id,))
                         connection.execute("DELETE FROM message_acks WHERE message_id = ?", (message_id,))
                         connection.execute(
                             "DELETE FROM message_recipients WHERE message_id = ?",

@@ -180,3 +180,33 @@ def test_inbox_preview_counts_filtered_rows_but_loads_only_page(
     preview = bus.inbox("cursor", limit=2, include_total=True)
     assert preview == [dict(entry, total=8) for entry in full[-2:]]
     assert decoded == [entry["id"] for entry in preview]
+
+
+def test_archive_is_scoped_reversible_and_rejects_stale_preview(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    bus = MessageBus(context, scope_id="project:alpha")
+    other = MessageBus(context, scope_id="project:beta")
+    ask = bus.send("claude", "request", {}, to="codex-dev,cursor")
+    other.send("claude", "status", {}, to="codex")
+    bus.ack(ask.id, "codex")
+    before = bus.inbox("codex")
+    preview = bus.archive_inbox("Codex")
+    assert preview["count"] == 1
+    assert before == bus.inbox("codex")
+    bus.send("claude", "status", {}, to="all")
+    with pytest.raises(ValueError, match="changed"):
+        bus.archive_inbox("codex", apply=preview["selection"])
+    before = bus.inbox("codex")
+    batch = bus.archive_inbox("codex", apply=bus.archive_inbox("codex")["selection"])
+    assert batch["count"] == 2
+    assert bus.inbox("codex") == []
+    assert bus.inbox("codex", include_done=True) == before
+    assert bus.ack_state(ask.id, "codex") == "read"
+    assert len(other.inbox("codex")) == 1
+    assert len(bus.inbox("codex-dev")) == len(bus.inbox("cursor")) == 2
+    with pytest.raises(ValueError, match="no visible"):
+        other.archive_inbox("codex", restore=batch["batch"])
+    new = bus.send("claude", "request", {}, to="codex")
+    assert [row["id"] for row in bus.inbox("codex")] == [new.id]
+    assert bus.archive_inbox("codex", restore=batch["batch"])["count"] == 2
+    assert len(bus.inbox("codex")) == 3
